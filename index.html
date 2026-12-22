@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Chiombon Christmas Party</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path d='M16 2l4 9 10 1-7 7 2 10-9-5-9 5 2-10-7-7 10-1z' fill='%23e8bf57'/></svg>">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="bgpic" hidden></div>
+<header id="bar">
+  <a class="brand" href="#/">Chiombon</a>
+  <span id="sync" role="status"></span>
+  <button id="burger" aria-label="Menu" aria-expanded="false" aria-controls="menu"><i></i><i></i><i></i></button>
+  <div id="menu" hidden><nav id="nav"></nav><button id="full" class="ghost">Full screen</button></div>
+</header>
+<main id="page"></main>
+<canvas id="confetti" aria-hidden="true"></canvas>
+<div id="modal" hidden></div>
+<div id="toast" role="status"></div>
+<script src="config.js"></script>
+<script src="logic.js"></script>
+<script src="cards.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
