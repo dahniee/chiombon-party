@@ -10,10 +10,12 @@ function rand(n) {                                  // fair random whole number,
   do crypto.getRandomValues(a); while (a[0] >= lim);
   return a[0] % n;
 }
+const JM = /^#\/judge\/(\d+)\/(\w+)$/.exec(location.hash);   // opened from a judge's own link
+const NS = JM ? 'cxj' + JM[1] + '.' : 'cx.';
 const store = {
-  get(k, d) { try { const v = localStorage.getItem('cx.' + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
-  set(k, v) { try { localStorage.setItem('cx.' + k, JSON.stringify(v)); } catch (e) {} },
-  del(k) { try { localStorage.removeItem('cx.' + k); } catch (e) {} }
+  get(k, d) { try { const v = localStorage.getItem(NS + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem(NS + k, JSON.stringify(v)); } catch (e) {} },
+  del(k) { try { localStorage.removeItem(NS + k); } catch (e) {} }
 };
 const clockText = min => { const m = ((Math.floor(min) % 1440) + 1440) % 1440, h = Math.floor(m / 60);
   return (h % 12 || 12) + ':' + String(m % 60).padStart(2, '0') + (h < 12 ? ' AM' : ' PM'); };
@@ -33,8 +35,8 @@ const TAB = 'out.' + uid();
 let base = tidy(store.get(ONLINE ? 'base' : 'local', null) || freshState());
 let outbox = [], rev = '', offset = ONLINE ? store.get('offset', 0) : 0, pin = store.get('pin', ''), busy = false, again = false, status = ONLINE ? 'wait' : 'local';
 if (ONLINE) {                                       // pick up unsent changes left by a closed tab
-  try { Object.keys(localStorage).filter(k => k.startsWith('cx.out.')).forEach(k => {
-    outbox.push(...store.get(k.slice(3), [])); localStorage.removeItem(k); }); } catch (e) {}
+  try { Object.keys(localStorage).filter(k => k.startsWith(NS + 'out.')).forEach(k => {
+    outbox.push(...store.get(k.slice(NS.length), [])); localStorage.removeItem(k); }); } catch (e) {}
   const seen = {}; outbox = outbox.filter(o => !seen[o.id] && (seen[o.id] = 1)); store.set(TAB, outbox);
 }
 let S = replay();
@@ -55,9 +57,10 @@ async function sync() {
   const batch = outbox.slice(0, 60), ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 30000);
   try {
     const r = await fetch(API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ pin, rev, ops: batch }), signal: ctl.signal });
+      body: JSON.stringify(JM ? { judge: { n: +JM[1], key: JM[2] }, rev, ops: batch } : { pin, rev, ops: batch }), signal: ctl.signal });
     const d = await r.json();
-    if (d.error === 'pin') { status = 'pin'; askPin(!!pin); }
+    if (JM && (d.error === 'judge' || d.error === 'pin')) { status = 'judge'; refresh(); }
+    else if (d.error === 'pin') { status = 'pin'; askPin(!!pin); }
     else if (d.error === 'setup') { status = 'bad'; toast(d.message); }
     else if (d.error) { status = 'bad'; }
     else {
@@ -66,12 +69,12 @@ async function sync() {
       if (outbox.length) again = true;
     }
   } catch (e) { status = 'off'; }
-  clearTimeout(timer); busy = false; showSync();
+  clearTimeout(timer); busy = false; showSync(); if (JM && P.judge.stat) P.judge.stat();
   if (again && status === 'ok') sync();
 }
 function showSync() {
   const el = $('#sync'), n = outbox.length;
-  const m = { ok: ['#35c27c', 'Saved to Sheet'], wait: ['#e8bf57', 'Connecting'], off: ['#f0525f', 'Offline, still working'], bad: ['#f0525f', 'Sheet problem, retrying'], pin: ['#f0525f', 'PIN needed'], local: ['#e8bf57', 'This device only'] }[status];
+  const m = { ok: ['#35c27c', 'Saved to Sheet'], wait: ['#e8bf57', 'Connecting'], off: ['#f0525f', 'Offline, still working'], bad: ['#f0525f', 'Sheet problem, retrying'], pin: ['#f0525f', 'PIN needed'], judge: ['#f0525f', 'Link not accepted'], local: ['#e8bf57', 'This device only'] }[status];
   el.hidden = status === 'ok'; el.style.setProperty('--c', m[0]); el.textContent = m[1] + (n && status !== 'ok' ? ` (${n} waiting)` : '');
 }
 if (!ONLINE) addEventListener('storage', e => { if (e.key === 'cx.local') { base = tidy(store.get('local', base)); S = clone(base); refresh(); } });
@@ -124,6 +127,51 @@ function drawWheel(cv, names, rot) {
   }
   x.beginPath(); x.arc(R, R, R * .13, 0, 7); x.fillStyle = '#120d0d'; x.fill();
 }
+/* ---------- The slot machine ---------- */
+/* Three reels stop one after another: team color, last name, first name.
+   The winner is picked fairly before the reels move. */
+function nameParts(g) {
+  const w = g.name.split(' '), last = w.length > 1 ? w.pop() : '';
+  return [{ t: g.group ? S.settings.groups[g.group - 1].replace(/ ?team ?/i, '') : 'Guest', c: g.group }, { t: last || '★' }, { t: w.join(' ') }];
+}
+function fillReel(reel, list) {
+  const h = reel.clientHeight / 3, w = reel.clientWidth, s = reel.firstElementChild; reel._list = list; s.style.transform = '';
+  s.innerHTML = list.map(x => `<div class="${x.c ? 'tc' : ''}" style="height:${h}px;font-size:${Math.min(h * .56, w * .86 / Math.max(4, x.t.length * .6))}px;${x.c ? `--gc:var(--g${x.c - 1})` : ''}">${esc(x.t)}</div>`).join('');
+}
+function reelPick(options, avoid) { let x = options[rand(options.length)]; for (let k = 0; k < 6 && avoid && x.t === avoid.t; k++) x = options[rand(options.length)]; return x; }
+function idleSlot(pool) {
+  const reels = $$('.reel'); if (!reels.length) return; const parts = pool.map(nameParts);
+  reels.forEach((r, i) => { const o = parts.map(p => p[i]), a = []; for (let k = 0; k < 3; k++) a.push(o.length ? reelPick(o, a[k - 1]) : { t: k === 1 ? ['No', 'names', 'yet'][i] : '' }); fillReel(r, a); });
+}
+function spinSlot(pool, g, secs) {
+  const T = (calm ? .4 : secs) * 1000, t0 = performance.now(), win = nameParts(g), parts = pool.map(nameParts), slot = $('#slot'), say = m => { const s = $('#say'); if (s) s.textContent = m; };
+  const same = n => parts.filter(p => p.slice(0, n).every((x, i) => x.t === win[i].t)).length, left = n => n === 1 ? 'Only one name left!' : `${n} names left`;
+  const plan = $$('.reel').map((r, i) => {
+    const o = parts.map(p => p[i]), list = r._list.slice(0, 3), stop = [.4, .68, 1][i], n = Math.max(8, Math.round(secs * stop * 13));
+    r.classList.remove('stop'); while (list.length < n) list.push(reelPick(o, list[list.length - 1]));
+    list.push(win[i], reelPick(o, win[i])); fillReel(r, list);
+    return { r, s: r.firstElementChild, h: r.clientHeight / 3, end: list.length - 3, T: T * stop, keep: list.slice(-3), at: -1 };
+  });
+  let last = 0, roll = 0; say('Which team?');
+  return new Promise(done => {
+    const frame = () => {
+      const t = performance.now() - t0; let moving = 0;
+      plan.forEach((p, i) => {
+        if (p.over) return; const q = Math.min(1, t / p.T), y = p.end * (1 - Math.pow(1 - q, 3.2)), k = Math.round(y);
+        p.s.style.transform = `translate3d(0,${-y * p.h}px,0)`;
+        if (k !== p.at) { p.at = k; if (t - last > 42) { beep(560 + i * 170, .03, .05, 'square'); last = t; } }
+        if (q < 1) { moving++; return; }
+        p.over = true; fillReel(p.r, p.keep); p.r.classList.add('stop');
+        beep(130, .22, .4, 'sawtooth'); beep([523, 659, 784][i], .35, .22);                 // each stop sounds higher
+        if (slot) { slot.classList.remove('bump'); void slot.offsetWidth; slot.classList.add('bump'); }
+        if (i === 0) say(`${win[0].t.toUpperCase()}! ${left(same(1))}`); else if (i === 1) say(`${win[0].t.toUpperCase()}, ${win[1].t.toUpperCase()}! ${left(same(2))}`); else say(g.name + '!');
+      });
+      if (moving === 1 && t - roll > 85) { beep(95 + rand(30), .07, .2, 'triangle'); roll = t; }        // drum roll for the last reel
+      if (moving) (document.hidden ? setTimeout(frame, 50) : requestAnimationFrame(frame)); else done();
+    }; frame();
+  });
+}
+
 const angle = { v: 0 };
 function spinWheel(cv, names, win, secs, onName) {
   return new Promise(done => {
@@ -160,7 +208,7 @@ const P = {};
 P.home = { title: 'Home', render(el) {
   const here = S.guests.filter(g => g.at).length, n = programNow(), cur = n.list[n.i], left = S.prizes.filter(z => !z.guestId).length;
   const links = [['welcome', 'Welcome Screen', 'Your title picture for the projector'], ['flow', 'Program Flow', 'The full schedule on one page'], ['register', 'Registration', 'For the laptop at the entrance'], ['raffle', 'Raffle', 'Spin for main and consolation prizes'], ['program', 'Now and Next', 'Current activity with countdown'], ['scores', 'Scoring', 'Points for each game'],
-    ['judge', 'Judging', 'Performance scores by phone'], ['board', 'Scoreboard', 'Team standings for the screen'], ['photos', 'Family photos', 'Photo line for each family'], ['timer', 'Game timer', 'Big countdown for games'],
+    ['performance', 'Performance', 'Judges and scores for each team'], ['board', 'Scoreboard', 'Team standings for the screen'], ['photos', 'Family photos', 'Photo line for each family'], ['slides', 'Photo Slideshow', 'Play your Google Drive photos'], ['timer', 'Game timer', 'Big countdown for games'],
     ['bingo', 'Bingo', 'Draw numbers and check cards'], ['awards', 'Awarding', 'Reveal the winners'], ['tables', 'Tables', 'Seating for each table'], ['guests', 'Guest list', 'Add names, fix details, print'], ['setup', 'Setup', 'Teams, prizes, rules, backup']];
   el.innerHTML = `<div class="hero"><div class="script">Chiombon</div><span class="pill">CHRISTMAS THROUGH THE YEARS</span></div>
   <div class="stats"><div><b class="num">${here} / ${S.guests.length}</b><span class="dim">guests registered</span></div><div><b class="num">${left}</b><span class="dim">raffle prizes left</span></div>${cur ? `<div><b>${esc(cur.title)}</b><span class="dim">scheduled now</span></div>` : ''}</div>
@@ -176,9 +224,9 @@ P.welcome = { title: 'Welcome Screen', render(el) {
 let regTimer, regShown = null;
 P.register = { title: 'Registration', kiosk: true, render(el) {
   regShown = null; clearTimeout(regTimer);
-  el.innerHTML = `<div class="reg"><div class="script">Chiombon</div><span class="pill">CHRISTMAS THROUGH THE YEARS</span>
-    <div id="regform"><input id="q" autocomplete="off" autocapitalize="words" spellcheck="false" placeholder="Type your name" aria-label="Type your name">
-    <div class="sugs" id="sugs"></div><p id="regnote" class="dim" style="margin-top:18px"></p></div><div id="regdone"></div></div>
+  el.innerHTML = `<div class="reg"><div class="reghead"><div class="script">Chiombon</div><span class="pill">CHRISTMAS THROUGH THE YEARS</span></div>
+    <div id="regform"><input id="q" autocomplete="off" autocapitalize="words" spellcheck="false" placeholder="Type your name" aria-label="Type your name"></div>
+    <div id="below"><div class="sugs" id="sugs"></div><p id="regnote"></p></div><div id="regdone"></div></div>
     <button class="ghost small lock" id="unlock">Staff</button>`;
   const q = $('#q'); let cur = 0;
   q.oninput = () => { cur = 0; this.update(el); };
@@ -202,9 +250,10 @@ P.register = { title: 'Registration', kiosk: true, render(el) {
   const words = plain(q.value).split(/[\s,]+/).filter(Boolean);
   const open = manilaMinutes(now()) < hhmm(S.settings.cutoff) + 1;
   $('#regnote').textContent = open ? `Adults: register by ${clockText(hhmm(S.settings.cutoff))} to join the main prize raffle.` : 'Welcome to the party!';
+  $('#regnote').hidden = !!words.length;
   if (!words.length) { box.innerHTML = ''; return; }
   const hits = S.guests.map(g => { const parts = plain(g.name).split(/[\s,.\-"()]+/); if (!words.every(w => parts.some(p => p.startsWith(w)))) return null; return { g, s: (parts[0].startsWith(words[0]) ? 0 : 1) }; })
-    .filter(Boolean).sort((a, b) => a.s - b.s || a.g.name.localeCompare(b.g.name)).slice(0, 7).map(h => h.g);
+    .filter(Boolean).sort((a, b) => a.s - b.s || a.g.name.localeCompare(b.g.name)).slice(0, 4).map(h => h.g);
   box.innerHTML = hits.map((g, i) => `<button data-id="${esc(g.id)}" class="${i ? '' : 'cur'}"><span>${esc(g.name)}</span><small>${g.at ? '✓ Registered' : g.group ? sw(g.group - 1) : esc(g.family)}</small></button>`).join('') +
     (plain(q.value).length > 1 ? `<button id="walk" class="ghost"><span>${hits.length ? 'My name is not here' : 'No match. Add my name'}</span></button>` : '');
   $$('button[data-id]', box).forEach(b => b.onclick = () => checkIn(b.dataset.id));
@@ -218,7 +267,7 @@ function checkIn(id) {
 }
 function welcome(id, fresh) {
   const g = S.guests.find(x => x.id === id); if (!g) return;
-  regShown = id; $('#regform').hidden = true;
+  regShown = id; $('.reg').classList.add('done');
   const major = isMajorEligible(g, S.settings), pn = photoFamilies(S).indexOf(g.family) + 1;
   const last = n => plain(n).split(' ').pop();
   const rest = S.guests.filter(x => !x.at && x.id !== id && (g.family ? x.family === g.family : !x.family && x.group === g.group && last(x.name) === last(g.name))).slice(0, 14);
@@ -254,10 +303,10 @@ P.raffle = { title: 'Raffle', render(el) {
   let prize = next;                                  // the item being drawn
   if (next && luck) { prize = left.find(z => z.id === store.get('pick', '')) || left[rand(left.length)]; store.set('pick', prize.id); }
   const women = !!prize && S.settings.womenOnly.includes(prize.id);
-  const skip = next ? skipped[next.id] || [] : [], pool = rafflePool(S, type, over, prize && prize.id).filter(g => !skip.includes(g.id)), names = pool.map(g => g.name);
+  const skip = next ? skipped[next.id] || [] : [], pool = rafflePool(S, type, over, prize && prize.id).filter(g => !skip.includes(g.id));
   const mj = S.prizes.filter(z => z.type === 'major' && !z.guestId).length, mjPool = rafflePool(S, 'major').length, all = S.prizes.filter(z => !z.guestId).length, allPool = rafflePool(S, 'minor').length;
   const held = allPool - rafflePool(S, 'minor', over).length;
-  const short = women && !pool.length ? 'No women are on this wheel yet. Mark them as Female in Guests.' : !over ? '' : type === 'major' && mjPool < mj ? `${mjPool} names are left for ${mj} main prizes.`
+  const short = women && !pool.length ? 'No women are in this draw yet. Mark them as Female in Guests.' : !over ? '' : type === 'major' && mjPool < mj ? `${mjPool} names are left for ${mj} main prizes.`
     : type === 'minor' && held ? `${held} early guests are saved for the ${mj} main prizes left.`
     : S.settings.onePrize && allPool < all ? `${allPool} adults have no prize yet, and ${all} prizes are left.` : '';
   const label = z => (z.type === 'major' ? ordinal(z.no) + ': ' : '') + z.name;
@@ -265,21 +314,27 @@ P.raffle = { title: 'Raffle', render(el) {
   const row = z => `<li class="${z === next ? 'next' : ''}"><span><b>${esc(label(z))}</b><br><span class="${z.guestId ? '' : 'dim'}">${z.guestId ? esc(z.winner) : z === next ? 'Drawing next' : 'Not drawn yet'}</span></span>${z.guestId ? `<button class="ghost small" data-un="${esc(z.id)}">Undo</button>` : ''}</li>`;
   const done = mine.filter(z => z.guestId).sort((a, b) => b.at - a.at);
   const st = $('.prizes', el) ? $('.prizes', el).scrollTop : 0;
-  el.innerHTML = `<div class="raffle"><div class="wheelbox"><div class="wheelwrap"><canvas id="wheel" width="1100" height="1100" role="img" aria-label="Raffle wheel"></canvas></div>
-    <div class="now" id="wname" aria-live="off">${next ? esc(label(prize)) : 'All prizes in this round are drawn'}</div>
-    <button class="big" id="spin" ${next && pool.length ? '' : 'disabled'}>Spin</button>
-    <p class="dim" style="margin-top:12px">${pool.length} ${pool.length === 1 ? 'name' : 'names'} on the ${type === 'major' ? 'main prize' : 'consolation'} wheel, ${women ? 'women only' : S.settings.raffleAdultsOnly ? 'adults only' : 'everyone'}${type === 'major' ? `, registered by ${clockText(hhmm(S.settings.cutoff))}` : ''}</p>${short ? `<p class="gold" style="margin-top:8px">${short}</p>` : ''}</div>
+  el.innerHTML = `<div class="raffle"><div class="wheelbox"><div class="slot" id="slot"><div class="bulbs"></div><div class="marquee">${next ? esc(label(prize)) : 'All prizes in this round are drawn'}</div>
+      <div class="heads"><span>Team</span><span>Last name</span><span>First name</span></div>
+      <div class="win" role="img" aria-label="Raffle slot machine"><div class="reel"><div></div></div><div class="reel"><div></div></div><div class="reel"><div></div></div></div>
+      <div class="say" id="say">${next && pool.length ? 'Pull the lever!' : ''}</div>
+      <button class="big" id="spin" ${next && pool.length ? '' : 'disabled'}>Spin</button><button class="lever" id="lever" tabindex="-1" aria-hidden="true" ${next && pool.length ? '' : 'disabled'}><i></i></button></div>
+    <p style="margin-top:18px">${pool.length} ${pool.length === 1 ? 'name' : 'names'} in this draw, ${women ? 'women only' : S.settings.raffleAdultsOnly ? 'adults only' : 'everyone'}${type === 'major' ? `, registered by ${clockText(hhmm(S.settings.cutoff))}` : ''}</p>${short ? `<p class="gold" style="margin-top:8px">${short}</p>` : ''}</div>
     <div class="stack"><label>Raffle round<select id="rsel">${rounds.map(r => { const a = S.prizes.filter(z => z.round === r.id), d = a.filter(z => z.guestId).length; return `<option value="${esc(r.id)}" ${r.id === round ? 'selected' : ''}>${esc(r.time)}  ${esc(r.name)} (${d}/${a.length} drawn)</option>`; }).join('')}</select></label>
-    ${type === 'minor' ? `<label class="check"><input type="checkbox" id="fast" ${store.get('fast', true) ? 'checked' : ''}> Quick spin, 3 seconds</label>` : ''}
+    ${type === 'minor' ? `<label class="check"><input type="checkbox" id="fast" ${store.get('fast', true) ? 'checked' : ''}> Quick spin for consolation prizes</label>` : ''}
     <ul class="prizes" tabindex="0" aria-label="Prizes in this round">${luck ? (next ? `<li class="next"><span><b>${esc(prize.name)}</b><br><span class="dim">Drawing next, ${done.length + 1} of ${mine.length}</span></span></li>` : '') + done.map(row).join('') : mine.map(row).join('')}</ul>${luck && left.length ? `<details class="panel"><summary>${left.length} consolation prizes left</summary><p style="margin-top:10px">${Object.keys(count).map(n => esc(n) + (count[n] > 1 ? ' ×' + count[n] : '')).join('<br>')}</p></details>` : ''}</div></div>`;
-  $('.prizes', el).scrollTop = st; drawWheel($('#wheel'), names, angle.v);
+  $('.prizes', el).scrollTop = st; idleSlot(pool);
+  $('#lever').onclick = () => $('#spin').click();
   $('#rsel').onchange = e => { round = e.target.value; store.set('round', round); this.render(el); };
   if ($('#fast')) $('#fast').onchange = e => store.set('fast', e.target.checked);
-  $$('[data-un]').forEach(b => b.onclick = () => { const z = S.prizes.find(x => x.id === b.dataset.un); ask('Undo this winner?', `${z.winner} will lose ${z.name} and go back on the wheel.`, 'Undo winner', () => send('unaward', { prize: z.id })); });
+  $$('[data-un]').forEach(b => b.onclick = () => { const z = S.prizes.find(x => x.id === b.dataset.un); ask('Undo this winner?', `${z.winner} will lose ${z.name} and go back into the raffle.`, 'Undo winner', () => send('unaward', { prize: z.id })); });
   $('#spin').onclick = async () => {
     if (spinning) return; spinning = true; $('#spin').disabled = true; $('#rsel').disabled = true; $$('[data-un]').forEach(b => b.disabled = true);
-    const i = rand(pool.length), g = pool[i], secs = type === 'minor' && store.get('fast', true) ? 3 : 8;
-    await spinWheel($('#wheel'), names, i, secs, n => { if ($('#wname')) $('#wname').textContent = n; });
+    const i = rand(pool.length), g = pool[i], secs = type === 'minor' && store.get('fast', true) ? 4.5 : 10;
+    $('#lever').disabled = true; $('#slot').classList.add('on');
+    await spinSlot(pool, g, secs);
+    if ($('#slot')) { $('#slot').classList.remove('on'); $('#slot').classList.add('hit'); }
+    await new Promise(r => setTimeout(r, calm ? 100 : 1300));               // let everyone see the name land
     if (current !== 'raffle' || !spinning) return;      // someone left the page during the spin
     fanfare(); confetti();
     const m = modal(`<p style="font-size:26px">${prize.type === 'major' ? ordinal(prize.no) + ' prize: ' : ''}${esc(prize.name)}</p><div class="winner">${esc(g.name)}</div><p style="font-size:22px">${esc(g.family)}${g.family && g.group ? ', ' : ''}${g.group ? G(g.group - 1) : ''}</p>
@@ -297,10 +352,13 @@ P.scores = { title: 'Scoring', render(el) {
   <div class="panel row" style="gap:12px 34px">${st.rows.map(r => `<span>${sw(r.group)} <b class="num gold">${r.total}</b>${S.settings.perfPoints === 'none' ? '' : ` <span class="dim num">(${r.games} games + ${r.perf} performance)</span>`}</span>`).join('')}</div>
   ${S.settings.perfPoints !== 'none' && !performanceResults(S).complete ? '<p>Performance points are added once every judge has scored all 4 teams.</p>' : ''}
   ${st.tie && S.games.some(g => g.pts.some(v => v !== null)) ? `<div class="panel stack"><h2>There is a tie</h2><p>${G(st.tie[0])} and ${G(st.tie[1])} have the same points and first places. Play jack-en-poy, then tap the winner.</p><div class="row">${st.tie.map(g => `<button data-tb="${g}">${G(g)} won</button>`).join('')}</div></div>` : ''}
-  <p class="dim">Tap the finishing place, or type any points in the box.</p>
-  <div class="cols">${S.games.map(gm => `<section class="panel game"><h2>${esc(gm.name)}${gm.mult > 1 ? ` <span class="gold">×${gm.mult} points</span>` : ''}</h2>${[0, 1, 2, 3].map(g => `<div class="srow"><b>${sw(g)}</b><span class="pl">${pl.map((p, i) => `<button data-g="${gm.id}" data-k="${g}" data-p="${p * gm.mult}" class="${gm.pts[g] === p * gm.mult ? 'on' : ''}" aria-label="${['1st', '2nd', '3rd', '4th'][i]}, ${G(g)}, ${esc(gm.name)}">${['1st', '2nd', '3rd', '4th'][i]}</button>`).join('')}</span><input type="number" inputmode="numeric" value="${gm.pts[g] === null ? '' : gm.pts[g]}" data-in="${gm.id}" data-k="${g}" aria-label="Points for ${G(g)}, ${esc(gm.name)}"></div>`).join('')}</section>`).join('')}</div></div>`;
-  $$('[data-p]').forEach(b => b.onclick = () => { const on = b.classList.contains('on'); send('score', { game: b.dataset.g, group: +b.dataset.k, pts: on ? null : +b.dataset.p }); });
-  $$('[data-in]').forEach(i => i.onchange = () => { const v = i.value; setTimeout(() => send('score', { game: i.dataset.in, group: +i.dataset.k, pts: v === '' ? null : +v })); }); $$('[data-in]').forEach(i => i.onkeydown = e => { if (e.key === 'Enter') i.blur(); });
+  <p class="dim">Tap who finished 1st, 2nd, 3rd and 4th. Tap again to clear. The totals update by themselves.</p>
+  <div class="cols">${S.games.map(gm => `<section class="panel game"><h2>${esc(gm.name)}${gm.mult > 1 ? ` <span class="gold">counts ×${gm.mult}</span>` : ''}</h2>${[0, 1, 2, 3].map(g => `<div class="srow"><b>${sw(g)}</b><span class="pl">${pl.map((p, i) => `<button data-g="${gm.id}" data-k="${g}" data-p="${p * gm.mult}" class="${gm.pts[g] === p * gm.mult ? 'on' : ''}" aria-label="${['1st', '2nd', '3rd', '4th'][i]}, ${G(g)}, ${esc(gm.name)}">${['1st', '2nd', '3rd', '4th'][i]}</button>`).join('')}</span></div>`).join('')}</section>`).join('')}</div></div>`;
+  $$('[data-p]').forEach(b => b.onclick = () => {
+    const on = b.classList.contains('on'), k = +b.dataset.k, v = +b.dataset.p, gm = S.games.find(x => x.id === b.dataset.g), ops = [];
+    if (!on) gm.pts.forEach((x, g) => { if (g !== k && x === v) ops.push(['score', { game: gm.id, group: g, pts: null }]); });   // one team per place
+    sendAll(ops.concat([['score', { game: gm.id, group: k, pts: on ? null : v }]]));
+  });
   $$('[data-tb]').forEach(b => b.onclick = () => { const w = +b.dataset.tb, l = st.tie.find(g => g !== w), t = S.settings.tiebreak.filter(g => g !== w && g !== l); send('set', { key: 'tiebreak', value: t.concat([w, l]) }); });
   $('#hide').onclick = () => send('set', { key: 'scoresHidden', value: !S.settings.scoresHidden });
 } };
@@ -311,24 +369,73 @@ P.board = { title: 'Scoreboard', render(el) {
   el.innerHTML = `<div class="stack wide"><h1 style="text-align:center">Scoreboard</h1><div class="lead">${r.map((x, i) => { if (!i || x.total !== r[i - 1].total) pos = i + 1; return `<div class="r" ${gc(x.group)}><span class="gold">${pos}</span><span>${G(x.group)}</span><b class="num">${x.total}</b></div>`; }).join('')}</div>${S.settings.perfPoints === 'none' ? '' : '<p class="dim" style="text-align:center;font-size:20px">Game points only. Performance points are added at the awarding.</p>'}</div>`;
 } };
 
-/* Judging */
-let jname = store.get('judge', ''), jg = 0;
-P.judge = { title: 'Judging', render(el) {
-  const js = S.settings.judges; if (!js.includes(jname)) jname = '';
-  const order = S.settings.perfOrder, res = performanceResults(S);
-  const row = S.judging[cleanText(jname) + '|' + jg] || [null, null, null, null, null], tot = row.reduce((a, b) => a + (b || 0), 0);
-  el.innerHTML = `<div class="stack wide" style="max-width:720px;margin:0 auto"><h1>Performance judging</h1>
-  <div class="row between"><p>Order: ${order.map((g, i) => `${i + 1}. ${G(g)}`).join(' &nbsp; ')}</p><button class="ghost small" id="shuf">Draw order</button></div>
-  <label>I am<select id="jn"><option value="">Choose your name</option>${js.map(j => `<option ${j === jname ? 'selected' : ''}>${esc(j)}</option>`).join('')}</select></label>
-  ${jname ? `<div class="tabs">${order.map(g => { const r = S.judging[cleanText(jname) + '|' + g]; return `<button data-j="${g}" class="${g === jg ? 'on' : ''}">${G(g)}${r && r.every(v => v !== null) ? ' ✓' : ''}</button>`; }).join('')}</div>
-  <div class="panel stack">${CRITERIA.map((c, i) => `<div class="row between" style="flex-wrap:nowrap"><span><b>${c[0]}</b><br><span class="dim">0 to ${c[1]}</span></span><input type="number" inputmode="decimal" min="0" max="${c[1]}" step="any" data-c="${i}" value="${row[i] === null ? '' : row[i]}" style="width:110px;text-align:center;font-size:22px" aria-label="${c[0]}, 0 to ${c[1]}"></div>`).join('')}<div class="row between"><h2>Total</h2><h2 class="gold num" id="jt">${tot} / 100</h2></div></div>` : ''}
-  <details class="panel"><summary>Results (for the scorer)</summary><div class="stack" style="margin-top:14px">${res.rows.map(r => `<div class="row between"><span>${sw(r.group)}</span><span class="num">${r.avg === null ? 'No complete scores' : r.avg} <span class="dim">(${r.judges} of ${js.length} judges)</span></span></div>`).join('')}</div></details></div>`;
-  $('#jn').onchange = e => { jname = e.target.value; store.set('judge', jname); e.target.blur(); this.render(el); };
-  $$('[data-j]').forEach(b => b.onclick = () => { jg = +b.dataset.j; this.render(el); });
+/* Performance: scores for each team, and a private link for each judge */
+let jsel = 0, scoreT = {};
+const jrow = (name, g) => S.judging[cleanText(name) + '|' + g] || [null, null, null, null, null];
+const jsum = r => Math.round(r.reduce((a, b) => a + (b || 0), 0) * 100) / 100;
+const typing = el => { const a = document.activeElement; return a && el.contains(a) && /INPUT|SELECT|TEXTAREA/.test(a.tagName); };
+function scoreCards(name) {
+  return `<div class="jcards">${S.settings.perfOrder.map(g => { const r = jrow(name, g); return `<section class="panel jcard" ${gc(g)}><h2>${G(g)}</h2>${CRITERIA.map((c, i) => `<label class="crit"><span>${c[0]}<small>${c[1]}%</small></span><input type="number" inputmode="decimal" min="0" max="${c[1]}" step="any" placeholder="0-${c[1]}" data-jg="${g}" data-c="${i}" value="${r[i] === null ? '' : r[i]}" aria-label="${G(g)}, ${c[0]}, 0 to ${c[1]}"></label>`).join('')}<div class="crit tot"><b>Total</b><b class="num"><span data-tot="${g}">${jsum(r)}</span> / 100</b></div></section>`; }).join('')}</div>`;
+}
+function bindScores(name) {
+  const save = i => {
+    const max = CRITERIA[i.dataset.c][1], g = +i.dataset.jg, c = +i.dataset.c; let v = i.value === '' ? null : +i.value;
+    if (v !== null && (v > max || v < 0)) { v = Math.max(0, Math.min(max, v)); i.value = v; toast(`The most for ${CRITERIA[c][0]} is ${max}`); }
+    if (jrow(name, g)[c] !== v) send('judge', { judge: name, group: g, c, v });
+    $(`[data-tot="${g}"]`).textContent = jsum(jrow(name, g));
+  };
+  $$('[data-jg]').forEach(i => {
+    const key = i.dataset.jg + '.' + i.dataset.c;
+    i.oninput = () => { clearTimeout(scoreT[key]); scoreT[key] = setTimeout(() => save(i), 700); };
+    i.onchange = () => { clearTimeout(scoreT[key]); save(i); };
+    i.onkeydown = e => { if (e.key === 'Enter') { const a = $$('[data-jg]'), n = a[a.indexOf(i) + 1]; if (n) n.focus(); else i.blur(); } };
+  });
+}
+function tally() {
+  const js = S.settings.judges, res = performanceResults(S), pos = {}; res.ranked.forEach((r, i) => { pos[r.group] = i && r.avg === res.ranked[i - 1].avg ? pos[res.ranked[i - 1].group] : i + 1; });
+  return `<div class="scroll"><table class="tally"><thead><tr><th>Team</th>${js.map(j => `<th>${esc(j)}</th>`).join('')}<th>Final score</th><th>Rank</th></tr></thead><tbody>${S.settings.perfOrder.map(g => { const r = res.rows[g]; return `<tr><td><b>${sw(g)}</b></td>${js.map(j => { const x = jrow(j, g), n = x.filter(v => v !== null).length; return `<td class="num">${n === 5 ? jsum(x) : `<span class="dim">${n ? jsum(x) + ' (' + n + ' of 5)' : 'Waiting'}</span>`}</td>`; }).join('')}<td class="num"><b class="gold big2">${r.avg === null ? '' : r.avg}</b></td><td class="num">${res.complete ? ordinal(pos[g]) : ''}</td></tr>`; }).join('')}</tbody></table></div>
+  <p class="dim" style="margin-top:10px">${res.complete ? "All scores are in. The final score is the average of all judges, and it is added to each team's total." : 'The final score is the average of the judges. Ranks appear when every judge has scored all 4 teams.'}</p>`;
+}
+P.performance = { title: 'Performance', render(el) {
+  const js = S.settings.judges; if (jsel >= js.length) jsel = 0;
+  const name = js[jsel], order = S.settings.perfOrder;
+  el.innerHTML = `<div class="stack wide"><div class="row between"><div><h1>Performance</h1><p class="dim">Order: ${order.map((g, i) => `${i + 1}. ${G(g)}`).join(', ')}</p></div><button class="ghost" id="shuf">Draw the order</button></div>
+  <section class="panel stack"><div class="row between"><h2>Judges</h2><div class="row"><button class="ghost small" id="jadd" ${js.length > 6 ? 'disabled' : ''}>Add a judge</button><button class="ghost small" id="jdel" ${js.length < 2 ? 'disabled' : ''}>Remove ${esc(js[js.length - 1])}</button></div></div>
+    <p>Tap a judge, then ask that person to scan the code with their phone. Only their score sheet will open.</p>
+    <div class="row">${js.map((j, i) => `<button class="jbtn" data-link="${i}">${esc(j)}<small>${[0, 1, 2, 3].filter(g => jrow(j, g).every(v => v !== null)).length} of 4 teams scored</small></button>`).join('')}</div></section>
+  <div class="stack"><div class="row between"><h2>Score sheet</h2><div class="tabs">${js.map((j, i) => `<button data-js="${i}" class="${i === jsel ? 'on' : ''}">${esc(j)}</button>`).join('')}</div></div>
+    <p class="dim">Judges fill this in on their phones. You can also type or fix ${esc(name)}'s scores here.</p>${scoreCards(name)}</div>
+  <section class="panel"><h2 style="margin-bottom:12px">Total tally</h2><div id="tally">${tally()}</div></section></div>`;
+  bindScores(name);
+  $$('[data-js]').forEach(b => b.onclick = () => { jsel = +b.dataset.js; this.render(el); });
+  $$('[data-link]').forEach(b => b.onclick = () => judgeLink(+b.dataset.link));
+  $('#jadd').onclick = () => { let n = js.length + 1; while (js.includes('Judge ' + n)) n++; send('set', { key: 'judges', value: js.concat('Judge ' + n) }); };
+  $('#jdel').onclick = () => { const last = js[js.length - 1], go = () => sendAll([['set', { key: 'judges', value: js.slice(0, -1) }], ['set', { key: 'judgeKeys', value: S.settings.judgeKeys.slice(0, js.length - 1) }]]);
+    if ([0, 1, 2, 3].some(g => jrow(last, g).some(v => v !== null))) ask(`Remove ${last}?`, 'Their scores will no longer count in the average.', 'Remove judge', go); else go(); };
   $('#shuf').onclick = () => ask('Draw a new order?', 'This picks a random performance order for the 4 teams.', 'Draw order', () => { const a = [0, 1, 2, 3]; for (let i = 3; i; i--) { const k = rand(i + 1); [a[i], a[k]] = [a[k], a[i]]; } send('set', { key: 'perfOrder', value: a }); });
-  $$('[data-c]').forEach(i => i.onchange = () => { const max = CRITERIA[i.dataset.c][1]; let v = i.value === '' ? null : +i.value; if (v !== null && (v > max || v < 0)) { v = Math.max(0, Math.min(max, v)); toast(`The most for this is ${max}`); } i.value = v === null ? '' : v;
-    send('judge', { judge: jname, group: jg, c: +i.dataset.c, v }); $('#jt').textContent = $$('[data-c]').reduce((a, x) => a + (+x.value || 0), 0) + ' / 100'; });
-} };
+}, update(el) { if (typing(el)) $('#tally').innerHTML = tally(); else this.render(el); } };
+function judgeLink(i) {
+  const name = S.settings.judges[i], keys = S.settings.judgeKeys.slice();
+  if (!ONLINE) { modal(`<h2>Connect the Google Sheet first</h2><p>Judges can use their own phones only when the website is connected to your Sheet.</p><button id="jc">Close</button>`, true); $('#jc').onclick = closeModal; return; }
+  if (!keys[i]) { while (keys.length < i) keys.push(''); const abc = 'abcdefghjkmnpqrstuvwxyz23456789'; keys[i] = Array.from({ length: 12 }, () => abc[rand(abc.length)]).join(''); send('set', { key: 'judgeKeys', value: keys.map(k => k || '') }); }
+  const url = location.origin + location.pathname + `#/judge/${i + 1}/${keys[i]}`, qr = qrcode(0, 'M'); qr.addData(url); qr.make();
+  const m = modal(`<h1>${esc(name)}</h1><p style="font-size:20px;margin:8px 0 18px">Scan this with your phone camera</p><div class="qr">${qr.createSvgTag({ cellSize: 6, margin: 12, scalable: true })}</div>
+    <p class="dim" style="margin:16px 0">This opens the score sheet for ${esc(name)} only. No PIN is needed.</p><div class="row" style="justify-content:center"><button id="jc">Done</button><button class="ghost" id="jcopy">Copy link to send</button></div>`);
+  $('#jc', m).onclick = closeModal;
+  $('#jcopy', m).onclick = () => { const no = () => { $('#jcopy').outerHTML = `<input readonly value="${esc(url)}" aria-label="Judge link">`; }; if (navigator.clipboard) navigator.clipboard.writeText(url).then(() => toast('Link copied'), no); else no(); };
+}
+
+/* The page a judge sees on their own phone */
+P.judge = { title: 'Score sheet', kiosk: true, render(el) {
+  const name = S.settings.judges[+JM[1] - 1];
+  if (status === 'judge') { el.innerHTML = `<div class="reveal"><h1>This link is not working yet</h1><p>Please ask the host to show your code again. This page keeps trying by itself.</p></div>`; return; }
+  if (!name || !rev && !store.get('base', null)) { el.innerHTML = '<div class="reveal"><h1>Opening your score sheet…</h1></div>'; return; }
+  el.innerHTML = `<div class="stack wide"><div style="text-align:center"><div class="script jlogo">Chiombon</div><h1>${esc(name)}</h1><p style="margin-top:6px">Score each team's performance. Your scores save by themselves.</p></div>${scoreCards(name)}<p id="jstat" style="text-align:center;font-size:19px" role="status"></p></div>`;
+  bindScores(name); this.stat();
+}, stat() {
+  const el = $('#jstat'); if (!el) return; const name = S.settings.judges[+JM[1] - 1], left = [0, 1, 2, 3].filter(g => jrow(name, g).some(v => v === null));
+  el.textContent = outbox.length ? (status === 'off' ? 'No internet. Keep this page open and your scores will be sent later.' : 'Saving…') : left.length ? `Saved. Still to finish: ${left.map(g => S.settings.groups[g]).join(', ')}` : 'All done and saved. Thank you!';
+}, update(el) { if ($('#jstat') && (typing(el) || status === 'off')) this.stat(); else this.render(el); } };
 
 /* Bingo */
 const L = n => 'BINGO'[Math.floor((n - 1) / 15)];
@@ -370,27 +477,51 @@ function checkCard() {
 }
 
 /* Program */
-let tick;
-P.program = { title: 'Now and Next', render(el) {
+let tick, ed = null, wantEdit = false, edUndo = null, edShift = true;
+const hm = m => String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
+function startEdit(list) { ed = list.map(p => ({ at: p.at, title: p.title, note: p.note })); edUndo = null; }
+function renderEdit(el) {
+  clearInterval(tick);
+  el.innerHTML = `<div class="stack wide"><div class="row between"><h1>Edit program</h1><div class="row"><button class="go" data-save>Save program</button><button class="ghost" data-cancel>Cancel</button></div></div>
+  <div class="row between"><label class="check"><input type="checkbox" id="esh" ${edShift ? 'checked' : ''}> When I change a time, move everything after it too</label><div class="row">${edUndo ? '<button class="ghost small" id="eun">Undo remove</button>' : ''}<button class="ghost small" id="eor">Use the original program</button></div></div>
+  <div class="elist">${ed.map((r, i) => `<div class="erow"><input type="time" data-et="${i}" value="${hm(r.at)}" aria-label="Time"><input data-en="${i}" value="${esc(r.title)}" placeholder="Activity" aria-label="Activity"><input data-eo="${i}" value="${esc(r.note)}" placeholder="Emcee note" aria-label="Emcee note"><button class="ghost small" data-ea="${i}">Add below</button><button class="small" data-ex="${i}">Remove</button></div>`).join('')}</div>
+  ${ed.length ? '' : '<p>The program is empty.</p>'}<div class="row"><button class="ghost" id="eadd">Add activity at the end</button><button class="go" data-save>Save program</button></div></div>`;
+  const again = f => { const y = scrollY; renderEdit(el); scrollTo(0, y); if (f && $(f)) { $(f).focus(); } };
+  $$('[data-en]').forEach(x => x.oninput = () => { ed[x.dataset.en].title = x.value; }); $$('[data-eo]').forEach(x => x.oninput = () => { ed[x.dataset.eo].note = x.value; });
+  $$('[data-et]').forEach(x => x.onchange = () => { if (!x.value) { x.value = hm(ed[x.dataset.et].at); return; } const i = +x.dataset.et, d = hhmm(x.value) - ed[i].at;
+    ed.forEach((r, k) => { if (k === i || (edShift && k > i)) { r.at = Math.max(0, Math.min(1439, r.at + d)); $(`[data-et="${k}"]`).value = hm(r.at); } }); });
+  $('#esh').onchange = e => { edShift = e.target.checked; };
+  const add = i => { ed.splice(i + 1, 0, { at: Math.min(1439, ed[i] ? (ed[i + 1] ? Math.min(ed[i].at + 5, ed[i + 1].at) : ed[i].at + 5) : 1020), title: '', note: '' }); again(`[data-en="${i + 1}"]`); };
+  $$('[data-ea]').forEach(b => b.onclick = () => add(+b.dataset.ea)); $('#eadd').onclick = () => add(ed.length - 1);
+  $$('[data-ex]').forEach(b => b.onclick = () => { const i = +b.dataset.ex; edUndo = { i, r: ed.splice(i, 1)[0] }; again(); toast(`${edUndo.r.title || 'Activity'} removed`); });
+  if ($('#eun')) $('#eun').onclick = () => { ed.splice(edUndo.i, 0, edUndo.r); edUndo = null; again(); };
+  $('#eor').onclick = () => ask('Use the original program?', 'Your changes to the schedule will be replaced. You can still tap Cancel afterwards.', 'Use original', () => { startEdit(defaultSettings().flow.map(l => { const p = l.split('|').map(x => x.trim()); return { at: hhmm(p[0]), title: p[1], note: p[2] || '' }; })); again(); });
+  $$('[data-cancel]').forEach(b => b.onclick = () => { ed = null; P.program.render(el); });
+  $$('[data-save]').forEach(b => b.onclick = () => { const c = v => cleanText(v.replace(/\|/g, '/')), v = ed.filter(r => c(r.title)).sort((a, b) => a.at - b.at).map(r => `${hm(r.at)} | ${c(r.title)} | ${c(r.note)}`);
+    if (!v.length) return toast('Add at least one activity'); ed = null; send('set', { key: 'flow', value: v }); toast('Program saved'); P.program.render(el); scrollTo(0, 0); });
+}
+P.program = { title: 'Now and Next', enter() { if (wantEdit) { wantEdit = false; startEdit(program()); } }, update(el) { if (!ed) this.render(el); }, render(el) {
+  if (ed) return renderEdit(el);
   const { list, i, t } = programNow(), c = list[i], n = list[i + 1], left = n ? n.at - t : 0;
   const mm = Math.floor(left), ss = Math.floor((left - mm) * 60), late = S.settings.delay;
   el.innerHTML = `<div class="stack wide"><div class="nowbox"><div class="row between"><span class="pill">${c ? 'NOW' : 'STARTING SOON'}</span><span class="clock num">${timeText(now())}</span></div>
     <h1 style="margin:18px 0 10px">${c ? esc(c.title) : 'Welcome!'}</h1><p style="font-size:22px">${c ? esc(c.note) : ''}</p></div>
     ${n ? `<div class="panel row between"><div><span class="dim">Next at ${clockText(n.at + late)}</span><h2 style="font-size:32px">${esc(n.title)}</h2></div>${left < 100 ? `<div class="clock num">${mm}:${String(ss).padStart(2, '0')}</div>` : ''}</div>` : ''}
-    <div class="row between"><p class="dim">${late ? `Running ${late > 0 ? late + ' minutes late' : -late + ' minutes early'}. Times below are adjusted.` : 'On schedule'}</p><div class="row noprint"><button class="ghost small" data-d="-5">5 min earlier</button><button class="ghost small" data-d="5">5 min later</button>${late ? '<button class="ghost small" data-d="0">Back on schedule</button>' : ''}</div></div>
+    <div class="row between"><p class="dim">${late ? `Running ${late > 0 ? late + ' minutes late' : -late + ' minutes early'}. Times below are adjusted.` : 'On schedule'}</p><div class="row noprint"><button class="small go" id="edit">Edit program</button><button class="ghost small" data-d="-5">5 min earlier</button><button class="ghost small" data-d="5">5 min later</button>${late ? '<button class="ghost small" data-d="0">Back on schedule</button>' : ''}</div></div>
     <ol class="plist">${list.map((p, k) => `<li class="${k < i ? 'past' : k === i ? 'cur' : ''}"><b class="num">${clockText(p.at + late)}</b><span><b>${esc(p.title)}</b><br><span class="dim">${esc(p.note)}</span></span></li>`).join('')}</ol></div>`;
+  $('#edit').onclick = () => { startEdit(program()); renderEdit(el); scrollTo(0, 0); };
   $$('[data-d]').forEach(b => b.onclick = () => send('set', { key: 'delay', value: +b.dataset.d ? late + +b.dataset.d : 0 }));
-  clearInterval(tick); tick = setInterval(() => { if (!el.matches(':active') && $('#modal').hidden) this.render(el); }, 1000);
-}, leave() { clearInterval(tick); } };
+  clearInterval(tick); tick = setInterval(() => { if (!ed && !el.matches(':active') && $('#modal').hidden) this.render(el); }, 1000);
+}, leave() { clearInterval(tick); ed = null; } };
 
 /* The whole program on one page, for the screen or for printing */
-const KINDS = [[/raffle|main prize/i, 'raffle', 'Raffle'], [/bingo/i, 'bingo', 'Bingo'], [/award/i, 'awards', 'Awards'], [/kids/i, 'timer', 'Kids'], [/game/i, 'scores', 'Game'], [/performance/i, 'judge', 'Show'], [/dinner|photo/i, 'photos', 'Dinner'], [/regist/i, 'register', 'Arrival']];
+const KINDS = [[/raffle|main prize/i, 'raffle', 'Raffle'], [/bingo/i, 'bingo', 'Bingo'], [/award/i, 'awards', 'Awards'], [/kids/i, 'timer', 'Kids'], [/game/i, 'scores', 'Game'], [/performance/i, 'performance', 'Show'], [/dinner|photo/i, 'photos', 'Dinner'], [/regist/i, 'register', 'Arrival']];
 P.flow = { title: 'Program Flow', render(el) {
   const { list, i } = programNow(), late = S.settings.delay, notes = store.get('notes', false);
-  el.innerHTML = `<div class="flowhead"><div><div class="script">Chiombon</div><span class="pill">CHRISTMAS THROUGH THE YEARS</span></div><div><h1>Program Flow</h1><p class="dim">${late ? `Times adjusted, running ${Math.abs(late)} minutes ${late > 0 ? 'late' : 'early'}` : clockText(list[0] ? list[0].at : 0) + ' to ' + clockText(list.length ? list[list.length - 1].at : 0)}</p></div>
-    <div class="row noprint"><button class="ghost small" id="fn">${notes ? 'Hide emcee notes' : 'Show emcee notes'}</button><button class="ghost small" id="fp">Print</button></div></div>
+  el.innerHTML = `<div class="flowhead"><div><h1>Program Flow</h1><p class="dim">${late ? `Times adjusted, running ${Math.abs(late)} minutes ${late > 0 ? 'late' : 'early'}` : clockText(list[0] ? list[0].at : 0) + ' to ' + clockText(list.length ? list[list.length - 1].at : 0)}</p></div>
+    <div class="row noprint"><button class="ghost small" id="fn">${notes ? 'Hide emcee notes' : 'Show emcee notes'}</button><button class="ghost small" id="fe">Edit program</button><button class="ghost small" id="fp">Print</button></div></div>
   <ol class="flow ${notes ? 'notes' : ''}">${list.map((p, k) => { const m = KINDS.find(x => x[0].test(p.title)); return `<li class="${k < i ? 'past' : k === i ? 'cur' : ''}"><span class="t num">${clockText(p.at + late)}</span><span class="b"><b>${m ? `<a href="#/${m[1]}">${esc(p.title)}</a>` : esc(p.title)}</b>${notes && p.note ? `<span class="n">${esc(p.note)}</span>` : ''}</span>${m ? `<span class="k k-${m[1]}">${m[2]}</span>` : ''}</li>`; }).join('')}</ol>`;
-  $('#fn').onclick = () => { store.set('notes', !notes); this.render(el); }; $('#fp').onclick = () => print();
+  $('#fn').onclick = () => { store.set('notes', !notes); this.render(el); }; $('#fp').onclick = () => print(); $('#fe').onclick = () => { wantEdit = true; location.hash = '#/program'; };
   clearInterval(tick); tick = setInterval(() => { if (programNow().i !== i && !el.matches(':active')) this.render(el); }, 2000);
 }, leave() { clearInterval(tick); } };
 
@@ -426,7 +557,7 @@ P.awards = { title: 'Awarding', render(el) {
     const c = set.consequences;
     h = `<div class="wheelbox" style="width:min(50vh,86vw);min-width:270px"><div class="wheelwrap"><canvas id="cw" width="900" height="900" role="img" aria-label="Consequence wheel"></canvas></div><div class="now" id="cn">Consequence for ${G(st.rows[3].group)}</div></div>`; btn = 'Spin';
   } else if (step === 0) {
-    const w = []; if (!pf.complete) w.push('Performance points are not included yet. Every judge must score all 4 teams. If a judge is absent, remove the name in Setup.'); if (pf.tie) w.push('Two teams are tied for Best Performance. Ask the judges to adjust a score.');
+    const w = []; if (!pf.complete) w.push('Performance points are not included yet. Every judge must score all 4 teams. If a judge is absent, remove one on the Performance page.'); if (pf.tie) w.push('Two teams are tied for Best Performance. Ask the judges to adjust a score.');
     if (st.missing.length) w.push('Missing points: ' + st.missing.join(', ') + '.'); if (st.tie) w.push('There is a tie to settle in Scoring first.');
     h = `<h1 style="font-size:clamp(50px,9vw,120px)">Awarding</h1><p style="font-size:24px" class="dim">Team awards, then Best Performance</p>${w.length ? `<div class="panel stack" style="text-align:left"><h3>Check before you start</h3>${w.map(x => `<p>${esc(x)}</p>`).join('')}</div>` : ''}`; btn = 'Start awarding';
   } else if (step === 9) { h = `<p style="font-size:32px">And the Best Performance goes to…</p>`; btn = 'Reveal'; }
@@ -441,6 +572,88 @@ P.awards = { title: 'Awarding', render(el) {
   if ($('#cons')) $('#cons').onclick = () => { cons = true; this.render(el); };
   if ($('#nx')) $('#nx').onclick = () => { step++; this.render(el); if (step > 1 && step % 2 === 0) { fanfare(); confetti(); } if ($('#nx')) $('#nx').focus(); };
 }, update(el) { if (!cons) this.render(el); }, enter() { step = 0; cons = false; } };
+
+/* Photo slideshow, from a Google Drive folder or from this computer */
+const show = { ids: [], at: -1, url: {}, on: false, own: [], run: 0, t: 0, poll: 0, idle: 0 };
+async function askSheet(body) {
+  const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 90000);
+  try { const r = await fetch(API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(Object.assign({ pin }, body)), signal: ctl.signal }); return await r.json(); }
+  finally { clearTimeout(t); }
+}
+const mix = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const k = rand(i + 1); [a[i], a[k]] = [a[k], a[i]]; } return a; };
+async function photoUrl(id) {
+  if (show.url[id]) return show.url[id];
+  if (id.startsWith('own')) return show.own[+id.slice(3)];
+  const key = 'photo-cache/' + id; let blob = null, box = null;
+  try { box = await caches.open('chiombon-photos'); const hit = await box.match(key); if (hit) blob = await hit.blob(); } catch (e) {}
+  if (!blob) {
+    const d = await askSheet({ photo: id }); if (!d.ok) throw new Error(d.message || d.error);
+    const raw = atob(d.data), b = new Uint8Array(raw.length); for (let i = 0; i < raw.length; i++) b[i] = raw.charCodeAt(i);
+    blob = new Blob([b], { type: d.type }); try { if (box) await box.put(key, new Response(blob)); } catch (e) {}
+  }
+  return show.url[id] = URL.createObjectURL(blob);
+}
+async function photoList(fresh) {
+  try { const d = await askSheet({ photos: fresh ? 'fresh' : 'list' }); if (d.ok) { store.set('photoIds', d.photos); return d.photos; } if (d.error === 'photos') throw new Error(d.message);
+    throw new Error('The photo list could not be loaded. Update Code.txt in Apps Script, run setup again and deploy a new version.'); }
+  catch (e) { const old = store.get('photoIds', []); if (old.length && status === 'off') return old; throw e; }
+}
+const folderId = v => { const m = /folders\/([\w-]{15,})/.exec(v) || /[?&]id=([\w-]{15,})/.exec(v) || /^([\w-]{15,})$/.exec(v.trim()); return m ? m[1] : ''; };
+function stopShow() { show.on = false; show.run++; clearTimeout(show.t); clearInterval(show.poll); clearTimeout(show.idle); document.body.classList.remove('showing', 'quiet-ui'); if (show.lock) { show.lock.release().catch(() => {}); show.lock = null; } }
+P.slides = { title: 'Photo Slideshow', render(el) {
+  if (show.on) return; const f = S.settings.slideFolder;
+  el.innerHTML = `<div class="stack wide" style="max-width:760px;margin:0 auto"><h1>Photo slideshow</h1>
+  <section class="panel stack"><h2>From Google Drive</h2><p>Open your photo folder in Google Drive, copy its link from the address bar, and paste it here.</p>
+    <label>Folder link<input id="sl" value="${f ? 'https://drive.google.com/drive/folders/' + esc(f) : ''}" placeholder="https://drive.google.com/drive/folders/..."></label>
+    <div class="row"><button class="big go" id="sgo">Start slideshow</button></div><p id="smsg" class="gold" role="status"></p>
+    <p class="dim">The folder can stay private. New photos added during the party appear within a few minutes.</p></section>
+  <section class="panel stack"><h2>From this computer</h2><p>Use this if the internet is slow. The photos stay on this device.</p><label>Choose photos<input type="file" id="sown" accept="image/*" multiple></label></section>
+  <div class="row"><label style="display:flex;gap:10px;align-items:center">Seconds per photo<input type="number" id="ssec" min="3" max="60" value="${store.get('slideSec', 6)}" style="width:86px;margin:0"></label><label class="check"><input type="checkbox" id="smix" ${store.get('slideMix', true) ? 'checked' : ''}> Mixed order</label></div></div>`;
+  $('#ssec').onchange = e => { const v = Math.max(3, Math.min(60, +e.target.value || 6)); e.target.value = v; store.set('slideSec', v); }; $('#smix').onchange = e => store.set('slideMix', e.target.checked);
+  const msg = m => { if ($('#smsg')) $('#smsg').textContent = m; };
+  $('#sgo').onclick = async () => {
+    if (!ONLINE) return msg('Connect the Google Sheet first, or choose photos from this computer.');
+    const id = folderId($('#sl').value); if (!id) return msg('That does not look like a Google Drive folder link.');
+    const b = $('#sgo'); b.disabled = true; msg('Looking for photos. This can take a minute the first time.');
+    try {
+      if (id !== S.settings.slideFolder) { send('set', { key: 'slideFolder', value: id }); for (let k = 0; k < 60 && outbox.length; k++) await new Promise(r => setTimeout(r, 400)); if (outbox.length) throw new Error('The folder link could not be saved. Check the internet and try again.'); }
+      const ids = await photoList(true); if (current !== 'slides') return; if (!ids.length) throw new Error('No photos were found in that folder.'); startShow(ids, true);
+    } catch (e) { msg(e.name === 'AbortError' || e instanceof TypeError ? 'No answer from the Sheet. Check the internet and try again.' : e.message); } if ($('#sgo')) $('#sgo').disabled = false;
+  };
+  $('#sown').onchange = e => { const files = [...e.target.files]; if (!files.length) return; show.own.forEach(u => URL.revokeObjectURL(u)); show.own = files.map(x => URL.createObjectURL(x)); startShow(files.map((_, i) => 'own' + i), false); };
+}, update(el) { if (!show.on && !typing(el) && !($('#sgo') && $('#sgo').disabled)) this.render(el); }, leave: stopShow };
+function startShow(ids, drive) {
+  const el = $('#page'), run = ++show.run; show.on = true; show.ids = store.get('slideMix', true) ? mix(ids) : ids.slice(); show.at = -1; let paused = false, fails = 0, moving = false;
+  document.body.classList.add('showing');
+  el.innerHTML = `<div class="show" id="show"><div class="slide"></div><div class="slide"></div><div class="stamp">Chiombon</div><p class="load" id="sload">Loading photos…</p>
+    <div class="ctl"><button class="ghost" id="sp">Previous</button><button class="ghost" id="ss">Pause</button><button class="ghost" id="sn">Next</button><button class="ghost" id="sf">Full screen</button><button class="ghost" id="sx">Close</button></div></div>`;
+  const live = () => show.on && show.run === run;
+  const go = async d => {
+    if (moving || !live()) return; moving = true; clearTimeout(show.t);
+    const n = show.ids.length; show.at = (show.at + d + n) % n; const id = show.ids[show.at];
+    try {
+      const u = await photoUrl(id), im = new Image(); im.src = u; await im.decode(); if (!live()) return; fails = 0;
+      const [a, b] = $$('.slide'), next = a.classList.contains('on') ? b : a, prev = next === a ? b : a;
+      next.innerHTML = `<div class="blur" style="background-image:url('${u}')"></div><img src="${u}" alt="" style="--z:${rand(2) ? 1 : 0}">`; next.classList.add('on'); prev.classList.remove('on'); $('#sload').hidden = true;
+      Object.keys(show.url).forEach(k => { const g = Math.abs(show.ids.indexOf(k) - show.at); if (g > 4 && g < n - 4) { const old = show.url[k]; delete show.url[k]; setTimeout(() => URL.revokeObjectURL(old), 5000); } });
+      for (const k of [1, 2]) if (n > k) photoUrl(show.ids[(show.at + k) % n]).catch(() => {});
+    } catch (e) {
+      if (!live()) return; if (++fails >= Math.min(8, n)) { $('#sload').hidden = false; $('#sload').textContent = 'Photos cannot be loaded right now. Trying again…'; fails = 0; moving = false; show.t = setTimeout(() => go(1), 10000); return; }
+      moving = false; show.t = setTimeout(() => go(1), 200); return;
+    }
+    moving = false; if (!paused) show.t = setTimeout(() => go(1), store.get('slideSec', 6) * 1000);
+  };
+  const wake = () => { document.body.classList.remove('quiet-ui'); clearTimeout(show.idle); show.idle = setTimeout(() => { if (live() && $('#menu').hidden) document.body.classList.add('quiet-ui'); }, 3500); };
+  $('#show').onmousemove = wake; $('#show').ontouchstart = wake; wake();
+  const pause = () => { paused = !paused; $('#ss').textContent = paused ? 'Play' : 'Pause'; clearTimeout(show.t); if (!paused) go(1); };
+  $('#sp').onclick = () => go(-1); $('#sn').onclick = () => go(1); $('#ss').onclick = pause; $('#sf').onclick = () => $('#full').click();
+  $('#sx').onclick = () => { stopShow(); P.slides.render(el); };
+  document.onkeydown = e => { if (!live() || /INPUT|TEXTAREA/.test(e.target.tagName)) return; if (e.key === 'ArrowRight') go(1); else if (e.key === 'ArrowLeft') go(-1); else if (e.key === ' ' && e.target.tagName !== 'BUTTON') { e.preventDefault(); pause(); } };
+  if (drive) show.poll = setInterval(async () => { try { const all = await photoList(true); if (!live() || !all.length) return; const now2 = show.ids[show.at], add = all.filter(x => !show.ids.includes(x)), keep = show.ids.filter(x => all.includes(x) || x === now2);
+    show.at = keep.indexOf(now2); keep.splice(show.at + 1, 0, ...add); show.ids = keep; } catch (e) {} }, 180000);      // new photos play next
+  if (navigator.wakeLock) navigator.wakeLock.request('screen').then(l => { if (live()) show.lock = l; else l.release(); }).catch(() => {});
+  go(1);
+}
 
 /* Tables */
 P.tables = { title: 'Tables', render(el) {
@@ -508,7 +721,7 @@ function editGuest(id) {
 P.setup = { title: 'Setup', render(el) {
   const s = S.settings, lines = a => esc(a.join('\n'));
   el.innerHTML = `<form id="sf" class="stack wide"><div class="row between"><h1>Setup</h1><button class="go">Save changes</button></div>
-  <div class="cols"><section class="panel stack"><h2>Names</h2><label>4 teams, one per line<textarea id="s_groups" rows="4">${lines(s.groups)}</textarea></label><label>Team at each table: 1 to 4 in the order above, 0 for host family and guests<input id="s_tables" value="${esc(s.tables.join(', '))}"></label><label>Chairs per table<input type="number" id="s_seats" min="1" value="${s.seats}"></label><label>Families, one per line<textarea id="s_families" rows="6">${lines(s.families)}</textarea></label><p class="dim">If your guest list has family names, those are used instead.</p><label>Judges, one per line<textarea id="s_judges" rows="3">${lines(s.judges)}</textarea></label></section>
+  <div class="cols"><section class="panel stack"><h2>Names</h2><label>4 teams, one per line<textarea id="s_groups" rows="4">${lines(s.groups)}</textarea></label><label>Team at each table: 1 to 4 in the order above, 0 for host family and guests<input id="s_tables" value="${esc(s.tables.join(', '))}"></label><label>Chairs per table<input type="number" id="s_seats" min="1" value="${s.seats}"></label><label>Families, one per line<textarea id="s_families" rows="6">${lines(s.families)}</textarea></label><p class="dim">If your guest list has family names, those are used instead.</p></section>
   <section class="panel stack"><h2>Rules</h2><label>Last minute to register for main prizes<input type="time" id="s_cutoff" value="${esc(s.cutoff)}" required></label>
     <label class="check"><input type="checkbox" id="s_raffleAdultsOnly" ${s.raffleAdultsOnly ? 'checked' : ''}> Adults only in the raffle. Kids and students are not included.</label><label class="check"><input type="checkbox" id="s_walkinsInRaffle" ${s.walkinsInRaffle ? 'checked' : ''}> Walk-ins join the raffle automatically. If off, staff can include a person in Guests.</label><label class="check"><input type="checkbox" id="s_randomConsolation" ${s.randomConsolation ? 'checked' : ''}> Give consolation prizes in random order</label><label class="check"><input type="checkbox" id="s_onePrize" ${s.onePrize ? 'checked' : ''}> One raffle prize per person</label>
     <label>Performance points added to the team total<select id="s_perfPoints">${[['score', "Judges' average score, up to 100"], ['place', 'Points by rank, same as a game'], ['none', 'Do not add']].map(o => `<option value="${o[0]}" ${s.perfPoints === o[0] ? 'selected' : ''}>${o[1]}</option>`).join('')}</select></label>
@@ -526,7 +739,7 @@ P.setup = { title: 'Setup', render(el) {
   $('#sf').onsubmit = e => { e.preventDefault(); const L2 = id => $('#s_' + id).value.split('\n').map(cleanText).filter(Boolean), ops = [], put = (k, v) => { if (JSON.stringify(v) !== JSON.stringify(s[k])) ops.push(['set', { key: k, value: v }]); };
     const gr = L2('groups'), pl = $('#s_places').value.split(',').map(Number); if (gr.length !== 4) return toast('Please enter exactly 4 team names'); if (pl.length !== 4 || pl.some(isNaN)) return toast('Please enter 4 numbers for the points');
     const prog = $('#s_flow').value.split('\n').map(x => x.trim()).filter(Boolean), badp = prog.find(l => !/^\d{1,2}:\d{2}\s*\|\s*\S/.test(l)); if (badp) return toast('Check this program line: ' + badp.slice(0, 40));
-    put('groups', gr); ['families', 'judges', 'teamPrizes', 'consequences'].forEach(k => put(k, L2(k))); put('flow', prog); put('places', pl); const tbs = $('#s_tables').value.split(',').map(Number); if (tbs.length && tbs.every(t => t >= 0 && t <= 4 && t % 1 === 0)) put('tables', tbs); else return toast('Tables: use only 0, 1, 2, 3 or 4, with commas'); put('seats', +$('#s_seats').value || 10); put('cutoff', $('#s_cutoff').value); put('performancePrize', cleanText($('#s_performancePrize').value)); ['raffleAdultsOnly', 'walkinsInRaffle', 'onePrize', 'randomConsolation'].forEach(k => put(k, $('#s_' + k).checked)); put('perfPoints', $('#s_perfPoints').value); put('theme', $('#s_theme').value); put('womenOnly', $$('[data-wo]').filter(c => c.checked).map(c => c.dataset.wo)); put('bgDim', +$('#s_bgDim').value);
+    put('groups', gr); ['families', 'teamPrizes', 'consequences'].forEach(k => put(k, L2(k))); put('flow', prog); put('places', pl); const tbs = $('#s_tables').value.split(',').map(Number); if (tbs.length && tbs.every(t => t >= 0 && t <= 4 && t % 1 === 0)) put('tables', tbs); else return toast('Tables: use only 0, 1, 2, 3 or 4, with commas'); put('seats', +$('#s_seats').value || 10); put('cutoff', $('#s_cutoff').value); put('performancePrize', cleanText($('#s_performancePrize').value)); ['raffleAdultsOnly', 'walkinsInRaffle', 'onePrize', 'randomConsolation'].forEach(k => put(k, $('#s_' + k).checked)); put('perfPoints', $('#s_perfPoints').value); put('theme', $('#s_theme').value); put('womenOnly', $$('[data-wo]').filter(c => c.checked).map(c => c.dataset.wo)); put('bgDim', +$('#s_bgDim').value);
     $$('[data-z]').forEach(i => { const z = S.prizes.find(x => x.id === i.dataset.z); if (z && z.name !== i.value) ops.push(['prize', { id: z.id, name: i.value }]); });
     S.games.forEach(g => { const n = $(`[data-gn="${g.id}"]`).value, x = +$(`[data-gm="${g.id}"]`).value; if (n !== g.name || x !== g.mult) ops.push(['game', { id: g.id, name: n, mult: x }]); });
     dirty = false; if (ops.length) sendAll(ops); toast(ops.length ? 'Changes saved' : 'Nothing to save'); };
@@ -568,14 +781,17 @@ function refresh() {
   const open = $$('details', el).map(d => d.open); p.render(el); $$('details', el).forEach((d, i) => { d.open = !!open[i]; });
 }
 function route() {
-  const id = location.hash.replace(/^#\/?/, '') || 'home';
+  const jm = /^#\/judge\/(\d+)\/(\w+)$/.exec(location.hash);
+  if ((jm && jm[0]) !== (JM && JM[0])) { location.reload(); return; }
+  const id = JM ? 'judge' : location.hash.replace(/^#\/?/, '') || 'home';
+  if (id === 'judge' && !JM) { location.hash = '#/performance'; return; }
   if (!P[id]) { location.hash = '#/'; return; }
   if (spinning) { spinning = false; }
   if (P[current] && P[current].leave) P[current].leave();
   clearTimeout(regTimer); regShown = null; if (!$('#pinf')) closeModal();
   current = id; document.title = P[id].title + ' | Chiombon Christmas Party';
   document.body.classList.toggle('kiosk', !!P[id].kiosk); document.body.classList.toggle('welcome-on', id === 'welcome');
-  $('#nav').innerHTML = ['home', 'welcome', 'flow', 'program', 'register', 'raffle', 'scores', 'judge', 'board', 'photos', 'timer', 'bingo', 'awards', 'tables', 'guests', 'setup'].map(k => `<a href="#/${k}" class="${k === id ? 'on' : ''}">${{ photos: 'Photos', timer: 'Timer', guests: 'Guests', judge: 'Judges', board: 'Scoreboard', flow: 'Program', register: 'Register', awards: 'Awards' }[k] || P[k].title}</a>`).join('');
+  $('#nav').innerHTML = ['home', 'welcome', 'flow', 'program', 'register', 'raffle', 'scores', 'performance', 'board', 'photos', 'slides', 'timer', 'bingo', 'awards', 'tables', 'guests', 'setup'].map(k => `<a href="#/${k}" class="${k === id ? 'on' : ''}">${{ photos: 'Family Photos', slides: 'Slideshow', timer: 'Timer', guests: 'Guests', board: 'Scoreboard', flow: 'Program', register: 'Register', awards: 'Awards' }[k] || P[k].title}</a>`).join('');
   openMenu(false);
   if (P[id].enter) P[id].enter(); P[id].render($('#page')); showSync(); scrollTo(0, 0);
 }
@@ -590,5 +806,7 @@ addEventListener('hashchange', route);
 addEventListener('online', sync);
 route();
 if (document.fonts) document.fonts.load('650 20px Body').then(() => { if (current === 'raffle') P.raffle.update($('#page')); });
-if (ONLINE) { if (!pin) { status = 'pin'; showSync(); askPin(false); } else sync(); setInterval(() => { if (pin && status !== 'pin') sync(); }, 6000); }
+addEventListener('resize', () => { if (current === 'raffle') P.raffle.update($('#page')); });
+if (JM) { sync(); setInterval(sync, 6000); }
+else if (ONLINE) { if (!pin) { status = 'pin'; showSync(); askPin(false); } else sync(); setInterval(() => { if (pin && status !== 'pin') sync(); }, 6000); }
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});

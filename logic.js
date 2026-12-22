@@ -18,6 +18,7 @@ function defaultSettings() {
     raffleAdultsOnly: true,   // kids and students are never on the wheel
     randomConsolation: true,  // consolation prizes come up in random order
     womenOnly: ['MAIN-14'],   // prizes only women can win: 14th, Jovanni Bag
+    slideFolder: '',          // Google Drive folder for the photo slideshow
     theme: 'black',
     bgDim: 45,                // how dark the background picture is, in percent
     walkinsInRaffle: false,   // people added at the door join the raffle only if staff include them
@@ -27,6 +28,7 @@ function defaultSettings() {
     scoresHidden: false,
     tiebreak: [],
     judges: ['Judge 1', 'Judge 2', 'Judge 3'],
+    judgeKeys: [],            // private link code for each judge
     perfOrder: [0, 1, 2, 3],
     teamPrizes: ['₱2,500', '₱1,500', '₱1,000', '₱500'],
     performancePrize: '',
