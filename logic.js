@@ -1,6 +1,8 @@
 /* Shared rules. The website and the Google Apps Script both run this same code,
    so every device always agrees. If you change it, change it in Code.gs too. */
 
+const CODE_VERSION = 14;     // the website warns you if Apps Script is still running older code
+
 const CRITERIA = [
   ['Creativity', 20], ['Audience Impact', 10], ['Costume and Props', 20],
   ['Overall Performance', 40], ['Full Participation', 10]
@@ -8,9 +10,9 @@ const CRITERIA = [
 
 function defaultSettings() {
   return {
-    v: 6,
+    v: 7,
     groups: ['Red Team', 'Green Team', 'Blue Team', 'Purple Team'],
-    tables: [1, 1, 2, 2, 3, 3, 4, 4, 0, 0],   // which team sits at table 1, 2, 3... 0 = host family and guests
+    tables: [0, 0, 1, 1, 2, 2, 3, 3, 4, 4],   // which team sits at table 1, 2, 3... 0 = host family and guests
     seats: 10,
     families: ['Family 1', 'Family 2', 'Family 3', 'Family 4', 'Family 5', 'Family 6',
       'Family 7', 'Family 8', 'Family 9', 'Family 10'],   // the guest list's own family names are used first
@@ -55,11 +57,11 @@ function defaultSettings() {
       '17:25 | Raffle 1: 3 Consolation Prizes | Adults only. Last call to register for the main prizes!',
       '17:30 | Main Prize Cut-off | Announce that the main prize list is now closed.',
       '17:31 | Raffle 2: First Main Prize | 14th prize, Jovanni Bag. Women only.',
-      '17:33 | Meet the 4 Teams | Introduce the teams and explain the points.',
-      '17:37 | Adult Game 1 | Points: 40, 30, 20, 10.',
+      '17:33 | Meet the 4 Teams | Introduce the teams and explain the games.',
+      '17:37 | Adult Game 1 | Note who finishes 1st, 2nd, 3rd and 4th.',
       '17:47 | Raffle 3: 2 Main Prizes | 13th and 12th prizes.',
-      '17:50 | Adult Game 2 | Points: 40, 30, 20, 10.',
-      '18:00 | Adult Game 3 | Points: 40, 30, 20, 10.',
+      '17:50 | Adult Game 2 | Note who finishes 1st, 2nd, 3rd and 4th.',
+      '18:00 | Adult Game 3 | Note who finishes 1st, 2nd, 3rd and 4th.',
       '18:10 | Kids\' Game 2 | Teams get into costume while the kids play.',
       '18:20 | Team Performances | 4 teams, 4 minutes each plus 1 minute to change over. Judges score on their phones.',
       '18:40 | Raffle 4: 3 Main Prizes | 11th, 10th and 9th prizes.',
@@ -67,10 +69,10 @@ function defaultSettings() {
       '19:00 | Raffle 5: 23 Consolation Prizes | During dinner, about one every 90 seconds. Family photos continue.',
       '19:35 | Kids\' Game 3 | During dinner. Last family photos and retakes on the side.',
       '19:45 | Ice Breaker | Show the halftime scores.',
-      '19:50 | Adult Game 4 | Points: 40, 30, 20, 10.',
+      '19:50 | Adult Game 4 | Note who finishes 1st, 2nd, 3rd and 4th.',
       '20:00 | Raffle 6: 4 Main Prizes | 8th, 7th, 6th and 5th prizes.',
       '20:05 | Adult Game 5 | Hide the scores after this game.',
-      '20:15 | Adult Game 6: Double Points | Final game. Points: 80, 60, 40, 20.',
+      '20:15 | Adult Game 6 | Final game.',
       '20:25 | Grand Raffle: Top 4 Prizes | 4th, 3rd, 2nd and 1st prize. Scorer checks the totals.',
       '20:30 | Team Awarding | Game points plus performance points. 3rd Runner-Up up to Champion.',
       '20:37 | Best Performance Award | Announce the winning cheer or dance.',
@@ -100,7 +102,7 @@ function defaultPrizes() {
 function defaultGames() {
   const out = [];
   for (let n = 1; n <= 6; n++) {
-    out.push({ id: 'G' + n, name: 'Adult Game ' + n, mult: n === 6 ? 2 : 1, pts: [null, null, null, null] });
+    out.push({ id: 'G' + n, name: 'Adult Game ' + n, mult: 1, pts: [null, null, null, null] });
   }
   return out;
 }
@@ -129,10 +131,25 @@ function tidySettings(old) {
   const keep = Object.assign({}, old);
   if (!(keep.v >= 6)) delete keep.bgDim;                    // the wallpaper needs a lighter shade
   if (!(keep.v >= 5)) ['groups', 'flow', 'rounds', 'families', 'tables'].forEach(k => delete keep[k]);   // first versions used placeholders
-  return Object.assign(defaultSettings(), keep, { v: 6 });
+  return Object.assign(defaultSettings(), keep, { v: 7 });
+}
+/* Changes made in version 7: host family at Tables 1 and 2, and Game 6 no longer counts double. */
+function upgrade7(s, old) {
+  const v = old.v || 0;
+  if (v >= 7) return false;
+  if (v < 5 || JSON.stringify(old.tables) === '[1,1,2,2,3,3,4,4,0,0]') {
+    s.settings.tables = defaultSettings().tables;
+    s.guests.forEach(g => { if (g.table >= 1 && g.table <= 10) g.table = g.table <= 8 ? g.table + 2 : g.table - 8; });
+  }
+  s.games.forEach(g => { if (g.id === 'G6' && g.mult === 2) { g.mult = 1; g.pts = g.pts.map(p => p === null ? null : p / 2); } });
+  s.settings.flow = s.settings.flow.map(l => l.replace('Adult Game 6: Double Points', 'Adult Game 6').replace('Final game. Points: 80, 60, 40, 20.', 'Final game.')
+    .replace('Points: 40, 30, 20, 10.', 'Note who finishes 1st, 2nd, 3rd and 4th.').replace('explain the points.', 'explain the games.'));
+  return true;
 }
 function tidy(s) {
-  s.settings = tidySettings(s.settings);
+  const old = s.settings;
+  s.settings = tidySettings(old);
+  upgrade7(s, old);
   if (!s.prizes.some(z => z.id === 'MAIN-1')) s.prizes = defaultPrizes();
   s.guests.forEach(g => { if (!g.type) g.type = g.kid ? 'Kid' : 'Adult'; if (!g.table) g.table = 0; });
   return s;
@@ -223,6 +240,7 @@ function applyOp(s, op) {
     }
     case 'set': if (p.key in defaultSettings()) s.settings[p.key] = p.value; break;
     case 'photo': s.settings.photoDone = Object.assign({}, s.settings.photoDone, { [p.family]: !!p.done }); break;
+    case 'resetRaffle': s.prizes.forEach(z => { z.guestId = ''; z.winner = ''; z.at = 0; }); break;
     case 'reset': {
       // Clears test activity. Keeps your guest list, prize names, games and settings.
       s.guests = s.guests.filter(g => !g.walkin);

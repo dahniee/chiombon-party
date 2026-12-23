@@ -31,6 +31,8 @@ function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.add('o
    Every change is applied on this device at once, then sent to the Google Sheet.
    If the internet drops, changes wait here and are sent when it returns. */
 const ONLINE = !!API_URL;
+let codeOld = false;
+const OLD_CODE = 'Apps Script is still running the older code. Paste the new Code.txt, run allowPhotos, then click Deploy, Manage deployments, the pencil, New version, Deploy.';
 const TAB = 'out.' + uid();
 let base = tidy(store.get(ONLINE ? 'base' : 'local', null) || freshState());
 let outbox = [], rev = '', offset = ONLINE ? store.get('offset', 0) : 0, pin = store.get('pin', ''), busy = false, again = false, status = ONLINE ? 'wait' : 'local';
@@ -64,7 +66,7 @@ async function sync() {
     else if (d.error === 'setup') { status = 'bad'; toast(d.message); }
     else if (d.error) { status = 'bad'; }
     else {
-      status = 'ok'; offset = d.now - Date.now(); store.set('offset', offset); store.set('pinOk', pin); rev = d.rev;
+      status = 'ok'; offset = d.now - Date.now(); store.set('offset', offset); store.set('pinOk', pin); rev = d.rev; codeOld = d.code !== CODE_VERSION;
       if (d.state) { outbox = outbox.slice(batch.length); store.set(TAB, outbox); base = tidy(d.state); store.set('base', base); S = replay(); refresh(); }
       if (outbox.length) again = true;
     }
@@ -75,7 +77,8 @@ async function sync() {
 function showSync() {
   const el = $('#sync'), n = outbox.length;
   const m = { ok: ['#35c27c', 'Saved to Sheet'], wait: ['#e8bf57', 'Connecting'], off: ['#f0525f', 'Offline, still working'], bad: ['#f0525f', 'Sheet problem, retrying'], pin: ['#f0525f', 'PIN needed'], judge: ['#f0525f', 'Link not accepted'], local: ['#e8bf57', 'This device only'] }[status];
-  el.hidden = status === 'ok'; el.style.setProperty('--c', m[0]); el.textContent = m[1] + (n && status !== 'ok' ? ` (${n} waiting)` : '');
+  if (status === 'ok' && codeOld && !JM) { m[0] = '#e8bf57'; m[1] = 'Apps Script needs the new code'; }
+  el.hidden = status === 'ok' && (!codeOld || !!JM); el.title = codeOld ? OLD_CODE : ''; el.style.setProperty('--c', m[0]); el.textContent = m[1] + (n && status !== 'ok' ? ` (${n} waiting)` : '');
 }
 if (!ONLINE) addEventListener('storage', e => { if (e.key === 'cx.local') { base = tidy(store.get('local', base)); S = clone(base); refresh(); } });
 
@@ -101,10 +104,10 @@ function beep(f, d = .05, v = .12, type = 'triangle', at = 0) {
 }
 const fanfare = () => [523, 659, 784, 1047].forEach((f, i) => beep(f, .5, .2, 'triangle', i * .13));
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
-function confetti() {
+function confetti(bw) {
   if (calm) return;
   const c = $('#confetti'), x = c.getContext('2d'); c.width = innerWidth; c.height = innerHeight;
-  const cols = ['#d8323f', '#23935c', '#e8bf57', '#fffaf4'];
+  const cols = bw ? ['#fff', '#bbb', '#777', '#fff'] : ['#d8323f', '#23935c', '#e8bf57', '#fffaf4'];
   const ps = Array.from({ length: 170 }, () => ({ x: Math.random() * c.width, y: -Math.random() * c.height * .6, s: 6 + Math.random() * 8, v: 3 + Math.random() * 4, w: Math.random() * 6, c: cols[rand(4)] }));
   const t0 = performance.now();
   (function f(t) { x.clearRect(0, 0, c.width, c.height); if (t - t0 > 4500) return;
@@ -147,7 +150,7 @@ function spinSlot(pool, g, secs) {
   const T = (calm ? .4 : secs) * 1000, t0 = performance.now(), win = nameParts(g), parts = pool.map(nameParts), slot = $('#slot'), say = m => { const s = $('#say'); if (s) s.textContent = m; };
   const same = n => parts.filter(p => p.slice(0, n).every((x, i) => x.t === win[i].t)).length, left = n => n === 1 ? 'Only one name left!' : `${n} names left`;
   const plan = $$('.reel').map((r, i) => {
-    const o = parts.map(p => p[i]), list = r._list.slice(0, 3), stop = [.4, .68, 1][i], n = Math.max(8, Math.round(secs * stop * 13));
+    const o = parts.map(p => p[i]), list = r._list.slice(0, 3), stop = [.33, .64, 1][i], n = Math.max(8, Math.round(secs * stop * 13));
     r.classList.remove('stop'); while (list.length < n) list.push(reelPick(o, list[list.length - 1]));
     list.push(win[i], reelPick(o, win[i])); fillReel(r, list);
     return { r, s: r.firstElementChild, h: r.clientHeight / 3, end: list.length - 3, T: T * stop, keep: list.slice(-3), at: -1 };
@@ -265,23 +268,44 @@ function checkIn(id) {
   if (fresh) { send('checkin', Object.assign({ id, at: now() }, place(g.group, g.type))); beep(784, .2, .15); beep(1047, .35, .15, 'triangle', .12); }
   welcome(id, fresh);
 }
-function welcome(id, fresh) {
-  const g = S.guests.find(x => x.id === id); if (!g) return;
-  regShown = id; $('.reg').classList.add('done');
-  const major = isMajorEligible(g, S.settings), pn = photoFamilies(S).indexOf(g.family) + 1;
+function familyOf(g) {
   const last = n => plain(n).split(' ').pop();
-  const rest = S.guests.filter(x => !x.at && x.id !== id && (g.family ? x.family === g.family : !x.family && x.group === g.group && last(x.name) === last(g.name))).slice(0, 14);
-  $('#regdone').innerHTML = `<div class="welcome"><h1>${fresh ? 'Merry Christmas,' : 'Already registered:'} ${esc(g.name)}!</h1>
-    <div class="facts"><div ${gc(g.group - 1)} style="border-left:10px solid var(--g${g.group - 1})"><span class="dim">Your team</span><b>${g.group ? G(g.group - 1) : 'Ask staff'}</b></div>
-    <div><span class="dim">Your table</span><b>${g.table ? 'Table ' + g.table : 'Ask staff'}</b></div>
-    ${inRaffle(g, S.settings) ? `<div><span class="dim">Raffle</span><b>${major ? 'Main + Consolation' : 'Consolation'}</b></div>` : ''}${pn ? `<div><span class="dim">Family photo number</span><b>${pn}</b></div>` : ''}</div>
-    ${rest.length ? `<p style="margin-bottom:12px">Is your family here too? Tap each person who has arrived.</p><div class="row" style="justify-content:center">${rest.map(x => `<button class="ghost" data-f="${esc(x.id)}">${esc(x.name)}</button>`).join('')}</div>` : ''}
-    <div class="row" style="justify-content:center;margin-top:26px"><button class="go big" id="next">Done</button>${fresh ? '<button class="ghost" id="undo">Not me, undo</button>' : ''}</div></div>`;
-  const reset = () => { if (location.hash === '#/register') P.register.render($('#page')); };
-  const arm = () => { clearTimeout(regTimer); regTimer = setTimeout(reset, rest.length ? 20000 : 8000); }; arm();
-  $('#next').onclick = reset; $('#next').focus();
-  if ($('#undo')) $('#undo').onclick = () => { send(g.walkin ? 'removeGuest' : 'uncheckin', { id }); reset(); };
-  $$('[data-f]').forEach(b => b.onclick = () => { const x = S.guests.find(y => y.id === b.dataset.f); if (x && !x.at) send('checkin', Object.assign({ id: x.id, at: now() }, place(x.group, x.type))); b.disabled = true; b.textContent = '✓ ' + b.textContent; beep(784, .15); arm(); });
+  return S.guests.filter(x => x.id !== g.id && (g.family ? x.family === g.family : !x.family && x.group === g.group && last(x.name) === last(g.name)));
+}
+const regReset = () => { clearTimeout(regTimer); if (location.hash === '#/register') P.register.render($('#page')); };
+function regDone(html, ms) {                     // the thank-you screen, which closes by itself
+  $('.reg').classList.add('done');
+  $('#regdone').innerHTML = `<div class="welcome">${html}<div class="count" style="animation-duration:${ms}ms"></div></div>`;
+  clearTimeout(regTimer); regTimer = setTimeout(regReset, ms); $('#next').onclick = regReset; $('#next').focus();
+}
+function welcome(id, fresh) {
+  const g = S.guests.find(x => x.id === id); if (!g) return; regShown = id;
+  const rest = familyOf(g).filter(x => !x.at);
+  regDone(`<h1>${fresh ? 'You are now registered!' : 'You are already registered'}</h1><p class="who">${esc(g.name)}</p>
+    <div class="mytable" ${g.group ? gc(g.group - 1) : ''}><b>${g.table ? 'Table ' + g.table : 'Please ask our staff for your table'}</b>${g.group ? `<span>${G(g.group - 1)}</span>` : ''}</div>
+    <div class="row" style="justify-content:center"><button class="go big" id="next">Done</button>${rest.length ? '<button class="big ghost" id="fam">Register all family</button>' : ''}</div>
+    ${fresh ? '<button class="plain" id="undo">Not me, undo</button>' : ''}`, 3000);
+  if ($('#undo')) $('#undo').onclick = () => { send(g.walkin ? 'removeGuest' : 'uncheckin', { id }); regReset(); };
+  if ($('#fam')) $('#fam').onclick = () => familyPicker(g);
+}
+function familyPicker(g) {
+  clearTimeout(regTimer);
+  const list = familyOf(g).sort((a, b) => !!a.at - !!b.at);
+  const m = modal(`<h2>Who is with you?</h2><p>Check everyone in your family who is here now.</p><div class="famlist">${list.map(x => `<label class="check"><input type="checkbox" value="${esc(x.id)}" ${x.at ? 'checked disabled' : ''}><span>${esc(x.name)}${x.at ? ' <small class="dim">already registered</small>' : ''}</span></label>`).join('')}</div>
+    <div class="row"><button class="go" id="fok" disabled>Register</button><button class="ghost" id="fall">Check all</button><button class="ghost" id="fno">Cancel</button></div>`, true);
+  const open = () => $$('.famlist input:not(:disabled)', m), picked = () => open().filter(c => c.checked);
+  const count = () => { const n = picked().length; $('#fok').disabled = !n; $('#fok').textContent = n ? `Register ${n} ${n === 1 ? 'person' : 'people'}` : 'Register'; $('#fall').textContent = n === open().length ? 'Uncheck all' : 'Check all'; };
+  open().forEach(c => c.onchange = count);
+  $('#fall').onclick = () => { const on = picked().length < open().length; open().forEach(c => { c.checked = on; }); count(); };
+  $('#fno').onclick = () => { closeModal(); regReset(); };
+  $('#fok').onclick = () => {
+    const ids = picked().map(c => c.value);
+    ids.forEach(id => { const x = S.guests.find(y => y.id === id); if (x && !x.at) send('checkin', Object.assign({ id, at: now() }, place(x.group, x.type))); });
+    closeModal(); beep(784, .2, .15); beep(1047, .35, .15, 'triangle', .12);
+    const all = [g.id].concat(ids).map(id => S.guests.find(y => y.id === id)).filter(Boolean), tables = [...new Set(all.map(x => x.table))].sort((a, b) => a - b);
+    regDone(`<h1>You are all registered!</h1>${tables.map(t => `<div class="mytable grp"><b>${t ? 'Table ' + t : 'Ask our staff'}</b><span>${all.filter(x => x.table === t).map(x => esc(x.name)).join(', ')}</span></div>`).join('')}
+      <div class="row" style="justify-content:center"><button class="go big" id="next">Done</button></div>`, all.length > 3 || tables.length > 1 ? 6000 : 3000);
+  };
 }
 function walkIn(typed) {
   const m = modal(`<form id="wf" class="stack"><h2>Add my name</h2><label>Full name<input id="wn" required maxlength="80" value="${esc(typed.trim())}"></label>
@@ -293,6 +317,7 @@ function walkIn(typed) {
 }
 
 /* Raffle */
+const spinLength = type => store.get('spin.' + type, type === 'major' ? 20 : 10);
 let spinning = false, round = store.get('round', 'R1'), skipped = {};
 P.raffle = { title: 'Raffle', render(el) {
   if (spinning) return;
@@ -321,29 +346,30 @@ P.raffle = { title: 'Raffle', render(el) {
       <button class="big" id="spin" ${next && pool.length ? '' : 'disabled'}>Spin</button><button class="lever" id="lever" tabindex="-1" aria-hidden="true" ${next && pool.length ? '' : 'disabled'}><i></i></button></div>
     <p style="margin-top:18px">${pool.length} ${pool.length === 1 ? 'name' : 'names'} in this draw, ${women ? 'women only' : S.settings.raffleAdultsOnly ? 'adults only' : 'everyone'}${type === 'major' ? `, registered by ${clockText(hhmm(S.settings.cutoff))}` : ''}</p>${short ? `<p class="gold" style="margin-top:8px">${short}</p>` : ''}</div>
     <div class="stack"><label>Raffle round<select id="rsel">${rounds.map(r => { const a = S.prizes.filter(z => z.round === r.id), d = a.filter(z => z.guestId).length; return `<option value="${esc(r.id)}" ${r.id === round ? 'selected' : ''}>${esc(r.time)}  ${esc(r.name)} (${d}/${a.length} drawn)</option>`; }).join('')}</select></label>
-    ${type === 'minor' ? `<label class="check"><input type="checkbox" id="fast" ${store.get('fast', true) ? 'checked' : ''}> Quick spin for consolation prizes</label>` : ''}
-    <ul class="prizes" tabindex="0" aria-label="Prizes in this round">${luck ? (next ? `<li class="next"><span><b>${esc(prize.name)}</b><br><span class="dim">Drawing next, ${done.length + 1} of ${mine.length}</span></span></li>` : '') + done.map(row).join('') : mine.map(row).join('')}</ul>${luck && left.length ? `<details class="panel"><summary>${left.length} consolation prizes left</summary><p style="margin-top:10px">${Object.keys(count).map(n => esc(n) + (count[n] > 1 ? ' ×' + count[n] : '')).join('<br>')}</p></details>` : ''}</div></div>`;
+    <ul class="prizes" tabindex="0" aria-label="Prizes in this round">${luck ? (next ? `<li class="next"><span><b>${esc(prize.name)}</b><br><span class="dim">Drawing next, ${done.length + 1} of ${mine.length}</span></span></li>` : '') + done.map(row).join('') : mine.map(row).join('')}</ul>${luck && left.length ? `<details class="panel"><summary>${left.length} consolation prizes left</summary><p style="margin-top:10px">${Object.keys(count).map(n => esc(n) + (count[n] > 1 ? ' ×' + count[n] : '')).join('<br>')}</p></details>` : ''}
+    <details class="panel"><summary>Raffle options</summary><div class="stack" style="margin-top:12px"><label>Spin time for ${type === 'major' ? 'main' : 'consolation'} prizes<select id="slen">${[5, 10, 15, 20, 30, 45].map(n => `<option value="${n}" ${spinLength(type) === n ? 'selected' : ''}>${n} seconds</option>`).join('')}</select></label><button class="ghost" id="rreset" ${S.prizes.some(z => z.guestId) ? '' : 'disabled'}>Reset the raffle</button></div></details></div></div>`;
   $('.prizes', el).scrollTop = st; idleSlot(pool);
   $('#lever').onclick = () => $('#spin').click();
   $('#rsel').onchange = e => { round = e.target.value; store.set('round', round); this.render(el); };
-  if ($('#fast')) $('#fast').onchange = e => store.set('fast', e.target.checked);
+  $('#slen').onchange = e => { store.set('spin.' + type, +e.target.value); e.target.blur(); };
+  $('#rreset').onclick = () => ask('Reset the raffle?', 'All raffle winners on every device will be removed and all prizes can be drawn again. Registrations and scores stay. Do not do this during the party.', 'Reset raffle', () => { skipped = {}; store.del('pick'); round = S.settings.rounds[0].id; store.set('round', round); send('resetRaffle', {}); toast('The raffle is ready to start again'); });
   $$('[data-un]').forEach(b => b.onclick = () => { const z = S.prizes.find(x => x.id === b.dataset.un); ask('Undo this winner?', `${z.winner} will lose ${z.name} and go back into the raffle.`, 'Undo winner', () => send('unaward', { prize: z.id })); });
   $('#spin').onclick = async () => {
     if (spinning) return; spinning = true; $('#spin').disabled = true; $('#rsel').disabled = true; $$('[data-un]').forEach(b => b.disabled = true);
-    const i = rand(pool.length), g = pool[i], secs = type === 'minor' && store.get('fast', true) ? 4.5 : 10;
+    const i = rand(pool.length), g = pool[i], secs = spinLength(type);
     $('#lever').disabled = true; $('#slot').classList.add('on');
     await spinSlot(pool, g, secs);
     if ($('#slot')) { $('#slot').classList.remove('on'); $('#slot').classList.add('hit'); }
-    await new Promise(r => setTimeout(r, calm ? 100 : 1300));               // let everyone see the name land
+    await new Promise(r => setTimeout(r, calm ? 100 : 2000));               // let everyone see the name land
     if (current !== 'raffle' || !spinning) return;      // someone left the page during the spin
-    fanfare(); confetti();
+    fanfare(); confetti(true);
     const m = modal(`<p style="font-size:26px">${prize.type === 'major' ? ordinal(prize.no) + ' prize: ' : ''}${esc(prize.name)}</p><div class="winner">${esc(g.name)}</div><p style="font-size:22px">${esc(g.family)}${g.family && g.group ? ', ' : ''}${g.group ? G(g.group - 1) : ''}</p>
-      <div class="row" style="justify-content:center;margin-top:28px"><button class="go big" id="ok">Save winner</button><button class="ghost" id="no">Not here, draw again</button></div>`);
+      <div class="row" style="justify-content:center;margin-top:28px"><button class="go big" id="ok">Save winner</button><button class="ghost" id="no">Not here, draw again</button></div>`); $('.box', m).classList.add('bw');
     const end = () => { spinning = false; closeModal(); this.render($('#page')); };
     $('#ok', m).onclick = () => { spinning = false; closeModal(); delete skipped[next.id]; store.del('pick'); send('award', { prize: prize.id, id: g.id, name: g.name, at: now(), swap: prize.round !== next.round ? next.id : '' }); if (current === 'raffle') this.render($('#page')); };
     $('#no', m).onclick = () => { (skipped[next.id] = skipped[next.id] || []).push(g.id); end(); };
   };
-}, update(el) { if (!spinning && $('#modal').hidden && !(document.activeElement && document.activeElement.id === 'rsel')) { const o = $('details', el) && $('details', el).open; this.render(el); if (o && $('details', el)) $('details', el).open = true; } } };
+}, update(el) { if (!spinning && $('#modal').hidden && !(document.activeElement && /^(rsel|slen)$/.test(document.activeElement.id))) { const o = $$('details', el).map(d => [d.textContent.slice(0, 6), d.open]); this.render(el); $$('details', el).forEach(d => { if (o.some(x => x[1] && x[0].slice(-4) === d.textContent.slice(2, 6))) d.open = true; }); } } };
 
 /* Scoring */
 P.scores = { title: 'Scoring', render(el) {
@@ -598,14 +624,14 @@ async function photoList(fresh) {
     throw new Error('The photo list could not be loaded. Update Code.txt in Apps Script, run setup again and deploy a new version.'); }
   catch (e) { const old = store.get('photoIds', []); if (old.length && status === 'off') return old; throw e; }
 }
-const folderId = v => { const m = /folders\/([\w-]{15,})/.exec(v) || /[?&]id=([\w-]{15,})/.exec(v) || /^([\w-]{15,})$/.exec(v.trim()); return m ? m[1] : ''; };
+const folderId = v => { const m = /folders\/([\w-]{15,})/.exec(v) || /[?&]id=([\w-]{15,})/.exec(v) || /^([\w-]{15,})$/.exec(v.trim()); const k = /[?&]resourcekey=([\w-]+)/.exec(v); return m ? m[1] + (k ? '|' + k[1] : '') : ''; };
 function stopShow() { show.on = false; show.run++; clearTimeout(show.t); clearInterval(show.poll); clearTimeout(show.idle); document.body.classList.remove('showing', 'quiet-ui'); if (show.lock) { show.lock.release().catch(() => {}); show.lock = null; } }
 P.slides = { title: 'Photo Slideshow', render(el) {
   if (show.on) return; const f = S.settings.slideFolder;
   el.innerHTML = `<div class="stack wide" style="max-width:760px;margin:0 auto"><h1>Photo slideshow</h1>
   <section class="panel stack"><h2>From Google Drive</h2><p>Open your photo folder in Google Drive, copy its link from the address bar, and paste it here.</p>
-    <label>Folder link<input id="sl" value="${f ? 'https://drive.google.com/drive/folders/' + esc(f) : ''}" placeholder="https://drive.google.com/drive/folders/..."></label>
-    <div class="row"><button class="big go" id="sgo">Start slideshow</button></div><p id="smsg" class="gold" role="status"></p>
+    <label>Folder link<input id="sl" value="${f ? 'https://drive.google.com/drive/folders/' + esc(f.replace('|', '?resourcekey=')) : ''}" placeholder="https://drive.google.com/drive/folders/..."></label>
+    <div class="row"><button class="big go" id="sgo">Start slideshow</button></div><p id="smsg" class="gold" role="status">${codeOld ? OLD_CODE : ''}</p>
     <p class="dim">The folder can stay private. New photos added during the party appear within a few minutes.</p></section>
   <section class="panel stack"><h2>From this computer</h2><p>Use this if the internet is slow. The photos stay on this device.</p><label>Choose photos<input type="file" id="sown" accept="image/*" multiple></label></section>
   <div class="row"><label style="display:flex;gap:10px;align-items:center">Seconds per photo<input type="number" id="ssec" min="3" max="60" value="${store.get('slideSec', 6)}" style="width:86px;margin:0"></label><label class="check"><input type="checkbox" id="smix" ${store.get('slideMix', true) ? 'checked' : ''}> Mixed order</label></div></div>`;
@@ -613,7 +639,7 @@ P.slides = { title: 'Photo Slideshow', render(el) {
   const msg = m => { if ($('#smsg')) $('#smsg').textContent = m; };
   $('#sgo').onclick = async () => {
     if (!ONLINE) return msg('Connect the Google Sheet first, or choose photos from this computer.');
-    const id = folderId($('#sl').value); if (!id) return msg('That does not look like a Google Drive folder link.');
+    const id = folderId($('#sl').value); if (/photos\.(google|app)/.test($('#sl').value)) return msg('That is a Google Photos link. Please put the photos in a Google Drive folder and use that link.'); if (/\/file\/d\//.test($('#sl').value)) return msg('That link is for one photo. Please open the folder and copy its link.'); if (!id) return msg('That does not look like a Google Drive folder link.'); if (codeOld) return msg(OLD_CODE);
     const b = $('#sgo'); b.disabled = true; msg('Looking for photos. This can take a minute the first time.');
     try {
       if (id !== S.settings.slideFolder) { send('set', { key: 'slideFolder', value: id }); for (let k = 0; k < 60 && outbox.length; k++) await new Promise(r => setTimeout(r, 400)); if (outbox.length) throw new Error('The folder link could not be saved. Check the internet and try again.'); }
@@ -727,7 +753,7 @@ P.setup = { title: 'Setup', render(el) {
     <label>Performance points added to the team total<select id="s_perfPoints">${[['score', "Judges' average score, up to 100"], ['place', 'Points by rank, same as a game'], ['none', 'Do not add']].map(o => `<option value="${o[0]}" ${s.perfPoints === o[0] ? 'selected' : ''}>${o[1]}</option>`).join('')}</select></label>
     <label>Points for 1st, 2nd, 3rd and 4th<input id="s_places" value="${esc(s.places.join(', '))}"></label><label>Best Performance prize, if any<input id="s_performancePrize" value="${esc(s.performancePrize)}" placeholder="For example: ₱1,000"></label>
     <label>Team prizes, Champion first<textarea id="s_teamPrizes" rows="4">${lines(s.teamPrizes)}</textarea></label><label>Consequences for the 3rd Runner-Up<textarea id="s_consequences" rows="6">${lines(s.consequences)}</textarea></label></section>
-  <section class="panel stack"><h2>Games</h2>${S.games.map(g => `<div class="row" style="flex-wrap:nowrap"><input data-gn="${g.id}" value="${esc(g.name)}" aria-label="Name of ${esc(g.name)}"><input data-gm="${g.id}" type="number" min="1" step="any" value="${g.mult}" style="width:76px" aria-label="Points multiplier for ${esc(g.name)}"></div>`).join('')}<p class="dim">The small box multiplies the points. 2 means double.</p></section>
+  <section class="panel stack"><h2>Games</h2>${S.games.map(g => `<input data-gn="${g.id}" value="${esc(g.name)}" aria-label="Name of ${esc(g.name)}">`).join('')}</section>
   <section class="panel stack"><h2>Main prizes</h2>${S.prizes.filter(z => z.type === 'major').map(z => `<label>${ordinal(z.no)}<input data-z="${esc(z.id)}" value="${esc(z.name)}"></label><label class="check"><input type="checkbox" data-wo="${esc(z.id)}" ${s.womenOnly.includes(z.id) ? 'checked' : ''}> Women only</label>`).join('')}</section>
   <section class="panel stack"><h2>Consolation prizes</h2>${S.prizes.filter(z => z.type === 'minor').map(z => `<input data-z="${esc(z.id)}" value="${esc(z.name)}" aria-label="Consolation prize ${z.no}">`).join('')}</section>
   <section class="panel stack"><h2>Program</h2><label>Time | Activity | Emcee note<textarea id="s_flow" rows="29" style="font-size:15px">${lines(s.flow)}</textarea></label><p class="dim">Use 24-hour time. 17:00 is 5:00 PM.</p></section>
@@ -741,7 +767,7 @@ P.setup = { title: 'Setup', render(el) {
     const prog = $('#s_flow').value.split('\n').map(x => x.trim()).filter(Boolean), badp = prog.find(l => !/^\d{1,2}:\d{2}\s*\|\s*\S/.test(l)); if (badp) return toast('Check this program line: ' + badp.slice(0, 40));
     put('groups', gr); ['families', 'teamPrizes', 'consequences'].forEach(k => put(k, L2(k))); put('flow', prog); put('places', pl); const tbs = $('#s_tables').value.split(',').map(Number); if (tbs.length && tbs.every(t => t >= 0 && t <= 4 && t % 1 === 0)) put('tables', tbs); else return toast('Tables: use only 0, 1, 2, 3 or 4, with commas'); put('seats', +$('#s_seats').value || 10); put('cutoff', $('#s_cutoff').value); put('performancePrize', cleanText($('#s_performancePrize').value)); ['raffleAdultsOnly', 'walkinsInRaffle', 'onePrize', 'randomConsolation'].forEach(k => put(k, $('#s_' + k).checked)); put('perfPoints', $('#s_perfPoints').value); put('theme', $('#s_theme').value); put('womenOnly', $$('[data-wo]').filter(c => c.checked).map(c => c.dataset.wo)); put('bgDim', +$('#s_bgDim').value);
     $$('[data-z]').forEach(i => { const z = S.prizes.find(x => x.id === i.dataset.z); if (z && z.name !== i.value) ops.push(['prize', { id: z.id, name: i.value }]); });
-    S.games.forEach(g => { const n = $(`[data-gn="${g.id}"]`).value, x = +$(`[data-gm="${g.id}"]`).value; if (n !== g.name || x !== g.mult) ops.push(['game', { id: g.id, name: n, mult: x }]); });
+    S.games.forEach(g => { const n = $(`[data-gn="${g.id}"]`).value; if (n !== g.name) ops.push(['game', { id: g.id, name: n }]); });
     dirty = false; if (ops.length) sendAll(ops); toast(ops.length ? 'Changes saved' : 'Nothing to save'); };
   $('#sf').oninput = e => { if (e.target.id === 'bgf') return; dirty = true; if (e.target.id === 's_bgDim') $('#bgpic').style.setProperty('--dim-by', e.target.value / 100); };
   $('#bgf').onchange = e => { if (e.target.files[0]) loadPicture(e.target.files[0], () => { applyTheme(); if (!dirty) this.render(el); toast('Background changed on this device'); }); };
