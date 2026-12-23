@@ -481,9 +481,12 @@ P.judge = { title: 'Score sheet', kiosk: true, render(el) {
 /* Bingo */
 const L = n => 'BINGO'[Math.floor((n - 1) / 15)];
 let auto = null, checked = '';
+/* The game is shared by every device: d = numbers called, row = top row only, cards = how many were given out, show = winner revealed. */
+const bg = () => { const b = S.settings.bingo; return Array.isArray(b) ? { d: b, row: false, cards: 80, show: false } : Object.assign({ d: [], row: false, cards: 80, show: false }, b); };
+const setBg = o => send('set', { key: 'bingo', value: Object.assign(bg(), o) });
 /* Last one standing: a card is out as soon as one of its numbers is called. */
-const inPlay = c => (store.get('bingoRow', false) ? c.slice(0, 5) : c).filter(Boolean);
-const givenOut = () => Math.max(2, Math.min(CARDS.length, store.get('bingoCards', 80)));
+const inPlay = c => (bg().row ? c.slice(0, 5) : c).filter(Boolean);
+const givenOut = () => Math.max(2, Math.min(CARDS.length, bg().cards));
 const outAt = (c, d) => d.findIndex(n => c.includes(n));          // which call knocked the card out, or -1
 function standing(d) { const a = []; for (let i = 0; i < givenOut(); i++) if (outAt(inPlay(CARDS[i]), d) < 0) a.push(i + 1); return a; }
 const cardList = a => (a.length > 1 ? 'Cards ' + a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1] : 'Card ' + a[0]);
@@ -496,38 +499,59 @@ function bingoState(d) {
 }
 function stopAuto() { clearInterval(auto); auto = null; if ($('#auto')) $('#auto').textContent = 'Auto draw'; }
 function drawBall() {
-  const d = S.settings.bingo, left = []; for (let i = 1; i <= 75; i++) if (!d.includes(i)) left.push(i);
+  const d = bg().d, left = []; for (let i = 1; i <= 75; i++) if (!d.includes(i)) left.push(i);
   if (!left.length || bingoState(d).end) { stopAuto(); return; }
-  const n = left[rand(left.length)]; send('set', { key: 'bingo', value: d.concat(n) }); beep(660, .15, .15);
-  if (bingoState(d.concat(n)).end) { stopAuto(); if (current === 'bingo') P.bingo.render($('#page')); setTimeout(() => { fanfare(); confetti(); }, 600); }
-  if (store.get('voice', true) && window.speechSynthesis) { speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(`${L(n)}. ${n}.` + (n > 9 ? ` ${String(n).split('').join(' ')}.` : '')); u.rate = .85; u.lang = 'en-US'; speechSynthesis.speak(u); }
+  const n = left[rand(left.length)]; setBg({ d: d.concat(n), show: false }); beep(660, .15, .15);
+  if (bingoState(d.concat(n)).end) { stopAuto(); if (current === 'bingostaff') P.bingostaff.render($('#page')); }
+  if (store.get('voiceStaff', false)) sayBall(n);
+}
+function sayBall(n) {
+  if (!window.speechSynthesis) return;
+  speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(`${L(n)}. ${n}.` + (n > 9 ? ` ${String(n).split('').join(' ')}.` : '')); u.rate = .85; u.lang = 'en-US'; speechSynthesis.speak(u);
 }
 P.bingo = { title: 'Bingo', render(el) {
-  const d = S.settings.bingo, last = d[d.length - 1], focus = document.activeElement && document.activeElement.id, st = bingoState(d), row = store.get('bingoRow', false), open = $('#bopt') && $('#bopt').open;
-  el.innerHTML = `<div class="brule"><h1>If your number is called, you're out!</h1><p>Last one standing wins.${row ? ' Use only the TOP ROW of your card.' : ''}</p></div><div class="bingo"><div class="stack"><div class="ball">${last ? `${L(last)}<b>${last}</b>` : 'Ready'}</div>
+  el.innerHTML = `<div class="stack wide" style="max-width:980px;margin:0 auto;text-align:center"><div><h1>Bingo</h1><p>Which screen is this?</p></div>
+    <div class="cols pickview"><a href="#/bingomain"><b>Main screen</b><span>For the TV or projector. Shows only the number that is drawn.</span></a><a href="#/bingostaff"><b>Staff view</b><span>For a phone or laptop backstage. Draw numbers, see who is still standing and which card wins.</span></a></div></div>`;
+}, update() {} };
+/* What the guests see. It follows the staff view and never shows how many are left. */
+P.bingomain = { title: 'Bingo Main Screen', enter() { this.key = ''; this.n = bg().d.length; this.shown = bg().show; }, render(el) {
+  const b = bg(), d = b.d, last = d[d.length - 1], st = bingoState(d), win = b.show && st.end; this.key = JSON.stringify(b);
+  el.innerHTML = win ? `<div class="reveal"><p style="font-size:32px">Bingo</p><div class="winner">${st.big}</div></div>`
+    : `<div class="bmain"><div class="brule"><h1>If your number is called, you're out!</h1>${b.row ? '<p>Use only the TOP ROW of your card.</p>' : ''}</div>
+      <div class="ball huge" role="status">${last ? `${L(last)}<b>${last}</b>` : '<span>Please stand up!</span>'}</div>
+      <label class="check quietc"><input type="checkbox" id="voice" ${store.get('voice', true) ? 'checked' : ''}> Say the numbers out loud</label></div>`;
+  if ($('#voice')) $('#voice').onchange = e => { store.set('voice', e.target.checked); if (!e.target.checked && window.speechSynthesis) speechSynthesis.cancel(); e.target.blur(); };
+  if (d.length > this.n) { beep(660, .2, .2); if (store.get('voice', true)) sayBall(last); const x = $('.ball'); if (x) x.classList.add('pop'); }
+  if (win && !this.shown) { fanfare(); confetti(); }
+  this.n = d.length; this.shown = !!win;
+}, update(el) { if (this.key !== JSON.stringify(bg())) this.render(el); } };
+P.bingostaff = { title: 'Bingo Staff View', render(el) {
+  const b = bg(), d = b.d, last = d[d.length - 1], focus = document.activeElement && document.activeElement.id, st = bingoState(d), row = b.row, open = $('#bopt') && $('#bopt').open;
+  el.innerHTML = `<div class="row between" style="margin-bottom:18px"><div><h1>Bingo staff view</h1><p>Keep this off the big screen. The main screen shows each number within a few seconds.</p></div><a class="btn" href="#/bingo">Change view</a></div><div class="bingo"><div class="stack"><div class="ball">${last ? `${L(last)}<b>${last}</b>` : 'Ready'}</div>
     <div class="last">${d.slice(-5, -1).reverse().map(n => `<span>${L(n)} ${n}</span>`).join('')}</div>
     <button class="big" id="draw" ${st.end ? 'disabled' : ''}>Draw number</button>
     <div class="row"><button class="ghost" id="auto" style="flex:1" ${st.end ? 'disabled' : ''}>${auto ? 'Pause' : 'Auto draw'}</button><label style="display:flex;align-items:center;gap:8px"><input type="number" id="sec" min="4" max="60" value="${store.get('sec', 10)}" style="width:76px;margin:0"> sec</label></div>
-    <label class="check"><input type="checkbox" id="voice" ${store.get('voice', true) ? 'checked' : ''}> Say the numbers out loud</label></div>
-    <div class="stack"><div class="stand ${st.end ? 'end' : ''}" role="status"><b>${st.big}</b><span>${st.small}</span></div><div class="board">${[0, 1, 2, 3, 4].map(r => `<span class="l">${'BINGO'[r]}</span>` + Array.from({ length: 15 }, (_, i) => { const n = r * 15 + i + 1; return `<span class="${n === last ? 'new' : d.includes(n) ? 'hit' : ''}">${n}</span>`; }).join('')).join('')}</div>
+    <label class="check"><input type="checkbox" id="voice" ${store.get('voiceStaff', false) ? 'checked' : ''}> Say the numbers on this device too</label></div>
+    <div class="stack"><div class="stand ${st.end ? 'end' : ''}" role="status"><b>${st.big}</b><span>${st.small}</span></div>${st.end ? `<button class="big go" id="bshow">${b.show ? 'Hide the winner from the main screen' : 'Show the winner on the main screen'}</button>` : ''}<div class="board">${[0, 1, 2, 3, 4].map(r => `<span class="l">${'BINGO'[r]}</span>` + Array.from({ length: 15 }, (_, i) => { const n = r * 15 + i + 1; return `<span class="${n === last ? 'new' : d.includes(n) ? 'hit' : ''}">${n}</span>`; }).join('')).join('')}</div>
     <div class="row between"><p class="dim">${d.length} ${d.length === 1 ? 'number' : 'numbers'} called</p><div class="row"><button class="go" id="chk">Check a card</button><button class="ghost" id="back" ${d.length ? '' : 'disabled'}>Undo last</button><button class="ghost" id="new" ${d.length ? '' : 'disabled'}>New game</button></div></div>
     <details class="panel" id="bopt" ${open ? 'open' : ''}><summary>Game options</summary><div class="stack" style="margin-top:12px"><label>Cards given out: card 1 up to card<input type="number" id="bn" min="2" max="${CARDS.length}" value="${givenOut()}" style="max-width:140px;display:block"></label>
       <label>Numbers that count<select id="brow" ${d.length ? 'disabled' : ''}><option value="">Whole card (fast game, about 10 calls)</option><option value="1" ${row ? 'selected' : ''}>Top row only (longer game, about 40 calls)</option></select></label></div></details></div></div>`;
-  $('#bn').onchange = e => { store.set('bingoCards', Math.max(2, Math.min(CARDS.length, Math.round(+e.target.value) || 80))); this.render(el); };
-  $('#brow').onchange = e => { store.set('bingoRow', !!e.target.value); this.render(el); };
+  if ($('#bshow')) $('#bshow').onclick = () => setBg({ show: !bg().show });
+  $('#bn').onchange = e => { const v = Math.max(2, Math.min(CARDS.length, Math.round(+e.target.value) || 80)); e.target.blur(); setBg({ cards: v }); };
+  $('#brow').onchange = e => { const v = !!e.target.value; e.target.blur(); setBg({ row: v }); };
   $('#draw').onclick = drawBall;
   $('#auto').onclick = () => { if (auto) { stopAuto(); return; } const s = Math.max(4, +$('#sec').value || 10); drawBall(); auto = setInterval(drawBall, s * 1000); $('#auto').textContent = 'Pause'; };
   $('#sec').onchange = e => { const v = Math.max(4, Math.min(60, +e.target.value || 10)); e.target.value = v; store.set('sec', v); if (auto) { clearInterval(auto); auto = setInterval(drawBall, v * 1000); } };
-  $('#voice').onchange = e => { store.set('voice', e.target.checked); if (!e.target.checked && window.speechSynthesis) speechSynthesis.cancel(); };
-  $('#back').onclick = () => { stopAuto(); send('set', { key: 'bingo', value: S.settings.bingo.slice(0, -1) }); };
-  $('#new').onclick = () => { stopAuto(); ask('Start a new game?', 'All drawn numbers will be cleared.', 'New game', () => send('set', { key: 'bingo', value: [] })); };
+  $('#voice').onchange = e => { store.set('voiceStaff', e.target.checked); if (!e.target.checked && window.speechSynthesis) speechSynthesis.cancel(); };
+  $('#back').onclick = () => { stopAuto(); setBg({ d: bg().d.slice(0, -1), show: false }); };
+  $('#new').onclick = () => { stopAuto(); ask('Start a new game?', 'All drawn numbers will be cleared.', 'New game', () => setBg({ d: [], show: false })); };
   $('#chk').onclick = () => { stopAuto(); checkCard(); };
   if (focus && $('#' + focus)) $('#' + focus).focus();
 }, update(el) { if (!(document.activeElement && /^(bn|sec|brow)$/.test(document.activeElement.id))) this.render(el); }, leave: stopAuto };
 function checkCard() {
   const m = modal(`<div class="stack"><h2>Check a card</h2><label>Card number, 1 to ${CARDS.length}<input id="cn" type="number" min="1" max="${CARDS.length}" inputmode="numeric"></label><div id="cres"></div>
     <details><summary>Using your own printed cards?</summary><label style="margin-top:10px">Type the 24 numbers with spaces<textarea id="own" rows="3" inputmode="numeric"></textarea></label></details><button class="ghost" id="cx">Close</button></div>`, true);
-  const show = c => { const d = S.settings.bingo, use = inPlay(c), k = outAt(use, d);
+  const show = c => { const d = bg().d, use = inPlay(c), k = outAt(use, d);
     $('#cres').innerHTML = `<div class="bcard">${c.map(n => `<span class="${n && use.includes(n) ? d.includes(n) ? 'bad' : 'ok' : 'off'}">${n || 'FREE'}</span>`).join('')}</div><h2 style="text-align:center">${k < 0 ? 'Still standing! No number on this card was called' : `Out on ${L(d[k])} ${d[k]}, call number ${k + 1}`}</h2>`; };
   $('#cn', m).oninput = e => { const n = +e.target.value; $('#cres').innerHTML = ''; clearTimeout(checked); checked = setTimeout(() => { if (CARDS[n - 1]) show(CARDS[n - 1]); else if (e.target.value) $('#cres').textContent = `Cards are numbered 1 to ${CARDS.length}.`; }, 450); };
   $('#own', m).oninput = e => { const a = [...new Set((e.target.value.match(/\d+/g) || []).map(Number).filter(n => n > 0 && n < 76))]; if (a.length === 24) show(a.slice(0, 12).concat(0, a.slice(12))); else $('#cres').textContent = `${a.length} of 24 numbers typed`; };
@@ -840,11 +864,12 @@ function startShow(ids, drive) {
 
 /* Tables */
 P.tables = { title: 'Tables', render(el) {
-  const st = S.settings, lost = S.guests.filter(g => !g.table);
+  const st = S.settings, ok = g => g.table >= 1 && g.table <= st.tables.length, lost = S.guests.filter(g => !ok(g)), walk = S.guests.filter(g => g.walkin);
   el.innerHTML = `<div class="stack wide"><div class="row between"><h1>Tables</h1><button class="ghost noprint" id="tp">Print</button></div>
-  <div class="tables">${st.tables.map((t, i) => { const p = S.guests.filter(g => g.table === i + 1), free = st.seats - p.length; return `<section class="panel tbl" ${t ? gc(t - 1) : 'style="--gc:var(--gold)"'}><h2>Table ${i + 1}</h2><p><b>${t ? G(t - 1) : 'Host Family and Guests'}</b></p><ol>${p.map(g => `<li>${esc(g.name)}${isKid(g) ? ` <span class="dim">${g.type.toLowerCase()}</span>` : ''}</li>`).join('')}</ol><p class="${free < 0 ? 'gold' : 'dim'}">${free < 0 ? `${-free} too many` : free === 0 ? 'Full' : free === 1 ? '1 free chair' : free + ' free chairs'}</p></section>`; }).join('')}</div>
-  ${lost.length ? `<p>No table yet: ${lost.map(g => esc(g.name)).join(', ')}. They get one when they register.</p>` : ''}<p class="dim noprint">To move someone, open Guests, tap Edit and change the table number.</p></div>`;
-  $('#tp').onclick = () => print();
+  <div class="tables">${st.tables.map((t, i) => { const p = S.guests.filter(g => g.table === i + 1), free = st.seats - p.length; return `<section class="panel tbl" ${t ? gc(t - 1) : 'style="--gc:var(--gold)"'}><h2>Table ${i + 1}</h2><p><b>${t ? G(t - 1) : 'Host Family and Guests'}</b></p><ol>${p.map(g => `<li>${esc(g.name)}</li>`).join('')}</ol><p class="${free < 0 ? 'gold' : 'dim'}">${free < 0 ? `${-free} too many` : free === 0 ? 'Full' : free === 1 ? '1 free chair' : free + ' free chairs'}</p></section>`; }).join('')}</div>
+  <div class="tables noprint">${walk.length ? `<section class="panel tbl"><h2>Walk-ins</h2><p>${walk.length} added after the list was final</p><ol>${walk.map(g => `<li><button class="nm" data-ge="${esc(g.id)}">${esc(g.name)}</button> <b>${ok(g) ? 'Table ' + g.table : 'No table yet'}</b></li>`).join('')}</ol></section>` : ''}
+  ${lost.length ? `<section class="panel tbl"><h2>No table yet</h2><p>They get a table when they register. To choose one now, tap a name.</p><ol>${lost.map(g => `<li><button class="nm" data-ge="${esc(g.id)}">${esc(g.name)}</button></li>`).join('')}</ol></section>` : ''}</div><p class="dim noprint">To move someone, open Guests, tap Edit and change the table number.</p></div>`;
+  $('#tp').onclick = () => print(); $$('[data-ge]').forEach(b => b.onclick = () => editGuest(b.dataset.ge));
 } };
 
 /* Guests */
@@ -974,19 +999,20 @@ function route() {
   clearTimeout(regTimer); regShown = null; if (!$('#pinf')) closeModal();
   current = id; document.title = P[id].title + ' | Chiombon Christmas Party';
   document.body.classList.toggle('kiosk', !!P[id].kiosk); document.body.classList.toggle('welcome-on', id === 'welcome');
-  $('#nav').innerHTML = ['home', 'welcome', 'flow', 'program', 'videos', 'quiz', 'register', 'raffle', 'scores', 'performance', 'board', 'photos', 'slides', 'timer', 'bingo', 'awards', 'tables', 'guests', 'setup'].map(k => `<a href="#/${k}" class="${k === id ? 'on' : ''}">${{ photos: 'Family Photos', slides: 'Slideshow', timer: 'Timer', guests: 'Guests', board: 'Scoreboard', flow: 'Program', register: 'Register', awards: 'Awards' }[k] || P[k].title}</a>`).join('');
+  $('#nav').innerHTML = ['home', 'welcome', 'flow', 'program', 'videos', 'quiz', 'register', 'raffle', 'scores', 'performance', 'board', 'photos', 'slides', 'timer', 'bingo', 'awards', 'tables', 'guests', 'setup'].map(k => `<a href="#/${k}" class="${k === id || (k === 'bingo' && /^bingo/.test(id)) ? 'on' : ''}">${{ photos: 'Family Photos', slides: 'Slideshow', timer: 'Timer', guests: 'Guests', board: 'Scoreboard', flow: 'Program', register: 'Register', awards: 'Awards' }[k] || P[k].title}</a>`).join('');
   openMenu(false);
   if (P[id].enter) P[id].enter(); P[id].render($('#page')); showSync(); scrollTo(0, 0);
 }
 applyTheme();
 function openMenu(on) { $('#menu').hidden = !on; $('#burger').setAttribute('aria-expanded', on); }
 $('#burger').onclick = () => { openMenu($('#menu').hidden); };
-document.addEventListener('click', e => { if (!$('#menu').hidden && !e.target.closest('#menu,#burger')) openMenu(false); });
+document.addEventListener('click', e => { if ($('#menu').hidden || e.target.closest('#burger')) return; if (e.target.closest('#nav a')) openMenu(false); else if (!e.target.closest('#menu')) { e.preventDefault(); e.stopPropagation(); openMenu(false); } }, true);
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#menu').hidden) { openMenu(false); $('#burger').focus(); } });
 document.addEventListener('fullscreenchange', () => { $('#full').textContent = document.fullscreenElement ? 'Exit full screen' : 'Full screen'; });
 $('#full').onclick = () => { openMenu(false); const d = document.documentElement; if (document.fullscreenElement) document.exitFullscreen(); else if (d.requestFullscreen) d.requestFullscreen().catch(() => {}); };
 addEventListener('hashchange', route);
 addEventListener('online', sync);
+setInterval(() => { if (ONLINE && !JM && pin && status !== 'pin' && /^bingo(main|staff)$/.test(current)) sync(); }, 2000);     // the two bingo screens stay close together
 route();
 if (document.fonts) document.fonts.load('650 20px Body').then(() => { if (current === 'raffle') P.raffle.update($('#page')); });
 addEventListener('resize', () => { if (current === 'raffle') P.raffle.update($('#page')); });
