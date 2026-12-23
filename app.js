@@ -594,15 +594,25 @@ function gameList() {
   const out = base2.map(b => Object.assign({ url: '', how: '' }, v.find(x => x.id === b.id), /^G/.test(b.id) ? { name: b.name } : {}, { id: b.id })).map(x => Object.assign({}, x, { name: x.name || base2.find(b => b.id === x.id).name }));
   return out.concat(v.filter(x => !base2.some(b => b.id === x.id)));
 }
-function player(url) {
+const looksTall = url => /\/(reel|reels|shorts)\/|\/share\/r\/|tiktok\.com/i.test(url);
+const isTall = g => typeof g.tall === 'boolean' ? g.tall : looksTall(g.url);
+/* The video is laid out at its real shape, then scaled so that all of it fits. */
+function fitVideo() {
+  const box = $('.screen'), f = box && $('iframe', box); if (!f) return;
+  const w = +f.dataset.w, h = +f.dataset.h, k = Math.min(box.clientWidth / w, box.clientHeight / h);
+  f.style.cssText = `width:${w}px;height:${h}px;left:${(box.clientWidth - w * k) / 2}px;top:${(box.clientHeight - h * k) / 2}px;transform:scale(${k})`;
+}
+addEventListener('resize', fitVideo); document.addEventListener('fullscreenchange', () => setTimeout(fitVideo, 60));
+function player(url, tall) {
   let u; try { u = new URL(url.trim()); } catch (e) { return ''; }
   if (!/^https?:$/.test(u.protocol)) return '';
-  const h = u.hostname.replace(/^(www|m|web)\./, ''), frame = s => `<iframe src="${esc(s)}" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen referrerpolicy="strict-origin-when-cross-origin" title="Game video"></iframe>`; let m;
+  const h = u.hostname.replace(/^(www|m|web)\./, ''), vw = tall ? 450 : 1280, vh = tall ? 800 : 720, frame = (s, extra) => `<iframe data-w="${vw}" data-h="${vh + (extra || 0)}" src="${esc(s)}" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen referrerpolicy="strict-origin-when-cross-origin" title="Game video"></iframe>`; let m;
   if (h === 'youtu.be') m = /^\/([\w-]{11})/.exec(u.pathname); else if (/(^|\.)youtube(-nocookie)?\.com$/.test(h)) m = /^\/(?:shorts|embed|live)\/([\w-]{11})/.exec(u.pathname) || /^([\w-]{11})/.exec(u.searchParams.get('v') || '');
   if (m) return frame(`https://www.youtube-nocookie.com/embed/${m[1]}?rel=0&playsinline=1`);
   if (h === 'drive.google.com') { m = /\/file\/d\/([\w-]{15,})/.exec(u.pathname) || /^([\w-]{15,})$/.exec(u.searchParams.get('id') || ''); if (m) return frame(`https://drive.google.com/file/d/${m[1]}/preview`); }
   if (h === 'tiktok.com') { m = /\/video\/(\d+)/.exec(u.pathname); if (m) return frame(`https://www.tiktok.com/player/v1/${m[1]}`); }
-  if (h === 'facebook.com' || h === 'fb.watch') return frame('https://www.facebook.com/plugins/video.php?show_text=false&href=' + encodeURIComponent(u.href));
+  if (h === 'facebook.com' || h === 'fb.watch') return frame(`https://www.facebook.com/plugins/video.php?show_text=false&width=${vw}&height=${vh}&href=` + encodeURIComponent(u.href));
+  if (h === 'instagram.com') { m = /\/(?:reel|reels|p|tv)\/([\w-]+)/.exec(u.pathname); if (m) return frame(`https://www.instagram.com/reel/${m[1]}/embed/`, tall ? 180 : 0); }
   if (h === 'vimeo.com') { m = /^\/(\d+)/.exec(u.pathname); if (m) return frame(`https://player.vimeo.com/video/${m[1]}`); }
   if (/\.(mp4|webm|mov|m4v)$/i.test(u.pathname)) return `<video src="${esc(u.href)}" controls playsinline></video>`;
   return '';
@@ -612,25 +622,28 @@ P.videos = { title: 'Game Videos', render(el) {
   if (vedit) {
     if (vdraft) list.splice(0, list.length, ...vdraft);
     el.innerHTML = `<form id="vf" class="stack wide"><div class="row between"><h1>Edit game videos</h1><div class="row"><button class="go">Save</button><button type="button" class="ghost" id="vc">Cancel</button></div></div>
-      <p>Paste a link from YouTube, Google Drive, TikTok or Facebook. For Google Drive, share the video as Anyone with the link.</p>
+      <p>Paste a link from YouTube, Google Drive, TikTok, Facebook or Instagram. For Google Drive, share the video as Anyone with the link.</p>
       <div class="elist">${list.map(x => `<div class="vrow"><input data-vn="${esc(x.id)}" value="${esc(x.name)}" aria-label="Game name"><input data-vu="${esc(x.id)}" value="${esc(x.url)}" placeholder="Video link" aria-label="Video link"><textarea data-vh="${esc(x.id)}" rows="2" placeholder="How to play (optional)" aria-label="How to play">${esc(x.how)}</textarea></div>`).join('')}</div>
       <div class="row"><button type="button" class="ghost" id="va">Add another game</button><button class="go">Save</button></div></form>`;
-    const read = () => list.map(x => ({ id: x.id, name: cleanText($(`[data-vn="${x.id}"]`).value), url: $(`[data-vu="${x.id}"]`).value.trim().slice(0, 500), how: $(`[data-vh="${x.id}"]`).value.trim().slice(0, 600) }));
+    const read = () => list.map(x => ({ id: x.id, name: cleanText($(`[data-vn="${x.id}"]`).value), url: $(`[data-vu="${x.id}"]`).value.trim().slice(0, 500), how: $(`[data-vh="${x.id}"]`).value.trim().slice(0, 600) })).map((n, i) => typeof list[i].tall === 'boolean' && list[i].url === n.url ? Object.assign(n, { tall: list[i].tall }) : n);
     const save = () => { const v = read().filter(x => /^[GK]\d$/.test(x.id) || x.name), ops = [['set', { key: 'videos', value: v }]]; S.games.forEach(y => { const n = v.find(x => x.id === y.id); if (n && n.name && n.name !== y.name) ops.push(['game', { id: y.id, name: n.name }]); }); sendAll(ops); };
     $('#vf').onsubmit = e => { e.preventDefault(); vedit = false; save(); toast('Game videos saved'); this.render(el); };
     $('#vc').onclick = () => { vedit = false; this.render(el); };
     $('#va').onclick = () => { const id = 'X' + uid(), v = read().concat({ id, name: '', url: '', how: '' }); vdraft = v; this.render(el); $(`[data-vn="${id}"]`).focus(); };
     return;
   }
-  const p = g.url ? player(g.url) : '';
+  const tall = isTall(g), p = g.url ? player(g.url, tall) : '';
   el.innerHTML = `<div class="vids"><div class="stack"><button class="ghost" id="ve">Edit videos</button><div class="vlist">${list.map(x => `<button data-v="${esc(x.id)}" class="${x.id === vsel ? 'on' : ''}">${esc(x.name)}${x.url ? '' : '<small>No video yet</small>'}</button>`).join('')}</div></div>
-    <div class="stack"><h1>${esc(g.name)}</h1>${g.how ? `<p class="how">${esc(g.how).replace(/\n/g, '<br>')}</p>` : ''}
+    <div class="vmain ${tall && p ? 'tall' : ''}"><div class="vtext"><h1>${esc(g.name)}</h1>${g.how ? `<p class="how">${esc(g.how).replace(/\n/g, '<br>')}</p>` : ''}</div>
     ${p ? `<div class="screen">${p}</div>` : `<div class="screen none"><p>${g.url ? 'This link cannot play inside the page.' : 'No video yet. Tap Edit videos and paste a link.'}</p></div>`}
-    <div class="row between">${/^https?:/i.test(g.url) ? `<a class="btn" href="${esc(g.url)}" target="_blank" rel="noopener">Open video in a new tab</a>` : '<span></span>'}<div class="row"><button class="ghost" id="vp" ${at ? '' : 'disabled'}>Previous game</button><button class="ghost" id="vx" ${at < list.length - 1 ? '' : 'disabled'}>Next game</button></div></div></div></div>`;
-  this.key = vsel + g.url + g.how + g.name;
+    <div class="row between vbtn">${p ? `<button id="vbig">Full screen video</button><button class="ghost" id="vshape">${tall ? 'Use wide player' : 'Use tall player'}</button>` : ''}${/^https?:/i.test(g.url) ? `<a class="btn" href="${esc(g.url)}" target="_blank" rel="noopener">Open video in a new tab</a>` : '<span></span>'}<div class="row"><button class="ghost" id="vp" ${at ? '' : 'disabled'}>Previous game</button><button class="ghost" id="vx" ${at < list.length - 1 ? '' : 'disabled'}>Next game</button></div></div></div></div>`;
+  fitVideo();
+  if (p) { $('#vbig').onclick = () => { const b = $('.screen'); if (b.requestFullscreen) b.requestFullscreen().catch(() => {}); };
+    $('#vshape').onclick = () => { const v = gameList().map(x => x.id === vsel ? Object.assign({}, x, { tall: !tall }) : x); send('set', { key: 'videos', value: v }); this.render(el); }; }
+  this.key = vsel + g.url + g.how + g.name + tall;
   $$('[data-v]').forEach(b => b.onclick = () => { vsel = b.dataset.v; this.render(el); }); $('#ve').onclick = () => { vedit = true; vdraft = null; this.render(el); };
   $('#vp').onclick = () => { vsel = list[at - 1].id; this.render(el); }; $('#vx').onclick = () => { vsel = list[at + 1].id; this.render(el); };
-}, update(el) { if (vedit) return; const g = gameList().find(x => x.id === vsel); if (!g || this.key !== vsel + g.url + g.how + g.name) this.render(el); }, leave() { vedit = false; vdraft = null; } };
+}, update(el) { if (vedit) return; const g = gameList().find(x => x.id === vsel); if (!g || this.key !== vsel + g.url + g.how + g.name + isTall(g)) this.render(el); }, leave() { vedit = false; vdraft = null; } };
 
 /* Ice breaker quiz: Set 1 and Set 2, then the two winners meet in the final */
 let qview = '', qdraft = null, qpart = 's1', qEnd = 0, qInt = 0;
