@@ -1,16 +1,91 @@
 /* Shared rules. The website and the Google Apps Script both run this same code,
    so every device always agrees. If you change it, change it in Code.gs too. */
 
-const CODE_VERSION = 14;     // the website warns you if Apps Script is still running older code
+const CODE_VERSION = 18;     // the website warns you if Apps Script is still running older code
 
 const CRITERIA = [
   ['Creativity', 20], ['Audience Impact', 10], ['Costume and Props', 20],
   ['Overall Performance', 40], ['Full Participation', 10]
 ];
 
+/* Every raffle in the program: time, main prizes (by rank) and how many consolation prizes. */
+const RAFFLES = [
+  ['17:13', [], 1], ['17:25', [], 2], ['17:31', [14], 0], ['17:43', [13], 0], ['17:50', [], 1], ['18:01', [12], 0], ['18:08', [], 1],
+  ['18:18', [11], 0], ['18:29', [10], 0], ['18:36', [9], 0], ['19:00', [], 19], ['19:40', [8], 0], ['20:00', [7], 0], ['20:11', [6], 0],
+  ['20:18', [5], 0], ['20:29', [], 2], ['20:42', [4, 3, 2, 1], 0]
+];
+const raffleName = i => i === RAFFLES.length - 1 ? 'Grand Raffle' : 'Raffle ' + (i + 1);
+const raffleId = i => i === RAFFLES.length - 1 ? 'RG' : 'R' + (i + 1);
+const nth = n => n + (n === 1 ? 'st' : n === 2 ? 'nd' : n === 3 ? 'rd' : 'th');
+function defaultRounds() {
+  return RAFFLES.map((r, i) => { const h = Number(r[0].slice(0, 2)); return { id: raffleId(i), name: raffleName(i), time: (h > 12 ? h - 12 : h) + r[0].slice(2) + ' PM' }; });
+}
+/* Puts every prize in its raffle, following the list above. */
+function placePrizes(prizes) {
+  RAFFLES.forEach((r, i) => r[1].forEach(n => { const z = prizes.find(x => x.id === 'MAIN-' + n); if (z) z.round = raffleId(i); }));
+  const order = RAFFLES.reduce((a, r, i) => a.concat(Array(r[2]).fill(raffleId(i))), []);
+  prizes.filter(z => z.type === 'minor').forEach((z, k) => { z.round = order[k] || 'R11'; });
+  return prizes;
+}
+
+/* Ice breaker quiz: question, then answer */
+const QUIZ = {
+  s1: [
+    ['Which animal has poop shaped like a cube?', 'Wombat'],
+    ['Bugtong: Isang prinsesa, nakaupo sa tasa.', 'Kasoy (cashew)'],
+    ['What do you call a group of flamingos?', 'A flamboyance'],
+    ['How many times does the letter M appear in MERRY CHRISTMAS?', '2'],
+    ['Strawberry or banana: which one is a true berry?', 'Banana'],
+    ['What is the only mammal that can truly fly?', 'Bat'],
+    ['Finish the saying: Ang hindi marunong lumingon sa pinanggalingan...', '...ay hindi makararating sa paroroonan'],
+    ['How many legs does a lobster have?', '10']
+  ],
+  s2: [
+    ['How many hearts does an octopus have?', '3'],
+    ['Bugtong: Hindi hayop, hindi tao, pumupulupot sa tiyan mo.', 'Sinturon (belt)'],
+    ['In which country was Hawaiian pizza invented?', 'Canada'],
+    ['Under the white fur, what color is the skin of a polar bear?', 'Black'],
+    ['Before burgers, what did Jollibee first sell?', 'Ice cream'],
+    ['Bugtong: Dalawang batong itim, malayo ang nararating.', 'Mata (eyes)'],
+    ['Which bird can fly backwards?', 'Hummingbird'],
+    ['Which planet is so light that it could float on water?', 'Saturn']
+  ],
+  f: [
+    ['Spell PASKO backwards in 5 seconds!', 'O - K - S - A - P'],
+    ['On which planet is one day longer than one year?', 'Venus'],
+    ['How many bones does a shark have?', 'Zero. Its skeleton is cartilage'],
+    ['Add up every gift in the song The Twelve Days of Christmas. How many gifts in all?', '364'],
+    ['Which Filipina scientist is known for inventing banana ketchup?', 'Maria Orosa'],
+    ['Bugtong: Maliit na bahay, puno ng mga patay.', 'Posporo (matches)'],
+    ['Counting Rudolph, how many reindeer does Santa have?', '9'],
+    ['Which fruit wears its seeds on the outside?', 'Strawberry']
+  ],
+  tie: [
+    ['Which months have 28 days?', 'All 12 of them'],
+    ['What is the national animal of Scotland?', 'The unicorn'],
+    ['What do you call the plastic tip of a shoelace?', 'Aglet'],
+    ['Which part of its body does a butterfly taste with?', 'Its feet'],
+    ['How many time zones does China officially use?', 'One'],
+    ['What do you call the dot on top of the letter i?', 'Tittle'],
+    ['Mas mabigat: isang kilong bigas o isang kilong bulak?', 'Pareho lang'],
+    ['Which is the only letter that is not in the name of any US state?', 'Q'],
+    ['Ang tatay ni Pedro ay may limang anak: Nana, Nene, Nini, Nono at sino?', 'Pedro'],
+    ['What color is the black box of an airplane?', 'Orange'],
+    ['Bugtong: May puno, walang bunga. May dahon, walang sanga.', 'Sandok (ladle)'],
+    ['How many sides does a snowflake have?', '6'],
+    ['Which taste can cats not taste?', 'Sweet'],
+    ['What does the word pandesal mean?', 'Bread of salt'],
+    ['How many strings does a ukulele have?', '4']
+  ]
+};
+function freshQuiz() {
+  return { teams: ['Team Bibingka', 'Team Puto Bumbong', 'Team Parol', 'Team Queso de Bola'].map(name => ({ name, members: [] })),
+    score: { s1: [0, 0], s2: [0, 0], f: [0, 0] }, win: { s1: null, s2: null, f: null }, set: '', q: 0, open: false, tie: 0, inTie: false };
+}
+
 function defaultSettings() {
   return {
-    v: 7,
+    v: 9,
     groups: ['Red Team', 'Green Team', 'Blue Team', 'Purple Team'],
     tables: [0, 0, 1, 1, 2, 2, 3, 3, 4, 4],   // which team sits at table 1, 2, 3... 0 = host family and guests
     seats: 10,
@@ -40,44 +115,50 @@ function defaultSettings() {
     photoDone: {},
     photoOrder: [],
     bingo: [],
-    rounds: [
-      { id: 'R1', name: 'Raffle 1', time: '5:25 PM' },
-      { id: 'R2', name: 'Raffle 2: First Main Prize', time: '5:31 PM' },
-      { id: 'R3', name: 'Raffle 3', time: '5:47 PM' },
-      { id: 'R4', name: 'Raffle 4', time: '6:40 PM' },
-      { id: 'R5', name: 'Raffle 5: Dinner', time: '7:00 PM' },
-      { id: 'R6', name: 'Raffle 6', time: '8:00 PM' },
-      { id: 'R7', name: 'Grand Raffle', time: '8:25 PM' }
-    ],
+    videos: [],               // how-to videos: { id, name, url, how }
+    quiz: freshQuiz(),
+    quizQs: JSON.parse(JSON.stringify(QUIZ)),
+    oldFlow: [],              // the program from before the last big update
+    rounds: defaultRounds(),
     flow: [
-      '16:30 | Registration | Give the team, table and family photo number. Bingo cards are already on the tables.',
+      '16:30 | Registration | Give the team and table. Bingo cards are already on the tables.',
       '17:00 | Opening Prayer | Ask everyone to stand.',
-      '17:05 | Opening Remarks | Remind adults: register by 5:30 for the main prizes. Everyone, keep your bingo card.',
+      '17:05 | Opening Remarks and Meet the Teams | Introduce the 4 teams. Remind adults to register by 5:30 for the main prizes.',
+      '17:13 | Raffle 1: 1 Consolation Prize | Adults only.',
       '17:15 | Kids\' Game 1 | Call all kids to the front.',
-      '17:25 | Raffle 1: 3 Consolation Prizes | Adults only. Last call to register for the main prizes!',
+      '17:25 | Raffle 2: 2 Consolation Prizes | Last call to register for the main prizes!',
       '17:30 | Main Prize Cut-off | Announce that the main prize list is now closed.',
-      '17:31 | Raffle 2: First Main Prize | 14th prize, Jovanni Bag. Women only.',
-      '17:33 | Meet the 4 Teams | Introduce the teams and explain the games.',
-      '17:37 | Adult Game 1 | Note who finishes 1st, 2nd, 3rd and 4th.',
-      '17:47 | Raffle 3: 2 Main Prizes | 13th and 12th prizes.',
-      '17:50 | Adult Game 2 | Note who finishes 1st, 2nd, 3rd and 4th.',
-      '18:00 | Adult Game 3 | Note who finishes 1st, 2nd, 3rd and 4th.',
-      '18:10 | Kids\' Game 2 | Teams get into costume while the kids play.',
-      '18:20 | Team Performances | 4 teams, 4 minutes each plus 1 minute to change over. Judges score on their phones.',
-      '18:40 | Raffle 4: 3 Main Prizes | 11th, 10th and 9th prizes.',
-      '18:45 | Dinner and Family Photos | Prayer before meals and whole-clan photo first. Then 10 families by photo number, 5 minutes each, from 6:50.',
-      '19:00 | Raffle 5: 23 Consolation Prizes | During dinner, about one every 90 seconds. Family photos continue.',
-      '19:35 | Kids\' Game 3 | During dinner. Last family photos and retakes on the side.',
-      '19:45 | Ice Breaker | Show the halftime scores.',
-      '19:50 | Adult Game 4 | Note who finishes 1st, 2nd, 3rd and 4th.',
-      '20:00 | Raffle 6: 4 Main Prizes | 8th, 7th, 6th and 5th prizes.',
-      '20:05 | Adult Game 5 | Hide the scores after this game.',
-      '20:15 | Adult Game 6 | Final game.',
-      '20:25 | Grand Raffle: Top 4 Prizes | 4th, 3rd, 2nd and 1st prize. Scorer checks the totals.',
-      '20:30 | Team Awarding | Game points plus performance points. 3rd Runner-Up up to Champion.',
-      '20:37 | Best Performance Award | Announce the winning cheer or dance.',
-      '20:40 | One-Shot Bingo | Fill the whole card. One winner.',
-      '20:55 | Closing Remarks | Thank the hosts, sponsors and helpers.',
+      '17:31 | Raffle 3: 14th Prize | Jovanni Bag. Women only.',
+      '17:34 | Adult Game 1 | Note who finishes 1st, 2nd, 3rd and 4th.',
+      '17:43 | Raffle 4: 13th Prize | Performance 1, please get ready.',
+      '17:45 | Performance 1 | Up to 5 minutes. Judges score on their phones.',
+      '17:50 | Raffle 5: 1 Consolation Prize | Players for Adult Game 2, please come up.',
+      '17:52 | Adult Game 2 | Note who finishes 1st, 2nd, 3rd and 4th.',
+      '18:01 | Raffle 6: 12th Prize | Performance 2, please get ready.',
+      '18:03 | Performance 2 | Up to 5 minutes. Judges score on their phones.',
+      '18:08 | Raffle 7: 1 Consolation Prize | Kids, please get ready.',
+      '18:10 | Kids\' Game 2 | Call all kids to the front.',
+      '18:18 | Raffle 8: 11th Prize | Players for Adult Game 3, please come up.',
+      '18:20 | Adult Game 3 | Note who finishes 1st, 2nd, 3rd and 4th.',
+      '18:29 | Raffle 9: 10th Prize | Performance 3, please get ready.',
+      '18:31 | Performance 3 | Up to 5 minutes. Judges score on their phones.',
+      '18:36 | Raffle 10: 9th Prize | Dinner is next.',
+      '18:40 | Dinner and Family Photos | Prayer before meals and whole-clan photo, then each family by photo number, 5 minutes each.',
+      '19:00 | Raffle 11: 19 Consolation Prizes | During dinner, about one every 90 seconds. Family photos continue.',
+      '19:40 | Raffle 12: 8th Prize | Call the ice breaker players.',
+      '19:42 | Ice Breaker Quiz | Set 1, Set 2, then the final round.',
+      '20:00 | Raffle 13: 7th Prize | Show the halftime scores. Players for Adult Game 4, please come up.',
+      '20:02 | Adult Game 4 | Note who finishes 1st, 2nd, 3rd and 4th.',
+      '20:11 | Raffle 14: 6th Prize | Performance 4, please get ready.',
+      '20:13 | Performance 4 | Up to 5 minutes. Judges score on their phones.',
+      '20:18 | Raffle 15: 5th Prize | Players for Adult Game 5, please come up.',
+      '20:20 | Adult Game 5 | Final game. Hide the scores after this.',
+      '20:29 | Raffle 16: 2 Consolation Prizes | Scorer checks the totals.',
+      '20:32 | Team Awarding | 3rd Runner-Up up to Champion.',
+      '20:39 | Best Performance Award | Announce the winning cheer or dance.',
+      '20:42 | Grand Raffle: Top 4 Prizes | 4th, 3rd, 2nd, then the 50kgs of rice.',
+      '20:49 | One-Shot Bingo | If your number is called, you are out! Last one standing wins.',
+      '20:56 | Closing Remarks | Thank the hosts, sponsors and helpers.',
       '21:01 | Party Time | Cheers! Until 10:00 PM.',
       '22:00 | Good Night | Get home safely.'
     ]
@@ -93,15 +174,14 @@ const CONSOLATION_PRIZES = Array(5).fill('Grocery Gift').concat(Array(11).fill('
 
 function defaultPrizes() {
   const blank = { guestId: '', winner: '', at: 0 };
-  const round = n => n === 14 ? 'R2' : n >= 12 ? 'R3' : n >= 9 ? 'R4' : n >= 5 ? 'R6' : 'R7';
-  const main = MAIN_PRIZES.map((name, i) => Object.assign({ id: 'MAIN-' + (i + 1), type: 'major', no: i + 1, name, round: round(i + 1) }, blank));
-  const cons = CONSOLATION_PRIZES.map((name, i) => Object.assign({ id: 'CONS-' + (i + 1), type: 'minor', no: i + 1, name, round: i < 3 ? 'R1' : 'R5' }, blank));
-  return main.reverse().concat(cons);       // main prizes are drawn from 14th up to 1st
+  const main = MAIN_PRIZES.map((name, i) => Object.assign({ id: 'MAIN-' + (i + 1), type: 'major', no: i + 1, name, round: '' }, blank));
+  const cons = CONSOLATION_PRIZES.map((name, i) => Object.assign({ id: 'CONS-' + (i + 1), type: 'minor', no: i + 1, name, round: '' }, blank));
+  return placePrizes(main.reverse().concat(cons));       // main prizes are drawn from 14th up to 1st
 }
 
 function defaultGames() {
   const out = [];
-  for (let n = 1; n <= 6; n++) {
+  for (let n = 1; n <= 5; n++) {
     out.push({ id: 'G' + n, name: 'Adult Game ' + n, mult: 1, pts: [null, null, null, null] });
   }
   return out;
@@ -131,7 +211,7 @@ function tidySettings(old) {
   const keep = Object.assign({}, old);
   if (!(keep.v >= 6)) delete keep.bgDim;                    // the wallpaper needs a lighter shade
   if (!(keep.v >= 5)) ['groups', 'flow', 'rounds', 'families', 'tables'].forEach(k => delete keep[k]);   // first versions used placeholders
-  return Object.assign(defaultSettings(), keep, { v: 7 });
+  return Object.assign(defaultSettings(), keep, { v: 9 });
 }
 /* Changes made in version 7: host family at Tables 1 and 2, and Game 6 no longer counts double. */
 function upgrade7(s, old) {
@@ -146,11 +226,26 @@ function upgrade7(s, old) {
     .replace('Points: 40, 30, 20, 10.', 'Note who finishes 1st, 2nd, 3rd and 4th.').replace('explain the points.', 'explain the games.'));
   return true;
 }
+/* Version 9: a raffle at every change, 5 adult games, 2 kids' games, 8 questions in each quiz set. */
+function upgrade9(s, old) {
+  if ((old.v || 0) >= 9) return false;
+  const d = defaultSettings();
+  if (old.flow && old.flow.length) s.settings.oldFlow = old.flow;
+  s.settings.flow = d.flow; s.settings.rounds = d.rounds;
+  placePrizes(s.prizes);
+  s.games = s.games.filter(g => g.id !== 'G6');
+  s.settings.videos = s.settings.videos.filter(v => v.id !== 'G6' && v.id !== 'K3');
+  Object.keys(QUIZ).forEach(k => {                 // keep your own questions, then add new ones
+    const l = s.settings.quizQs[k] || (s.settings.quizQs[k] = []);
+    QUIZ[k].forEach(q => { if (l.length < QUIZ[k].length && !l.some(x => x[0] === q[0])) l.push(q.slice()); });
+  });
+  return true;
+}
 function tidy(s) {
   const old = s.settings;
   s.settings = tidySettings(old);
-  upgrade7(s, old);
   if (!s.prizes.some(z => z.id === 'MAIN-1')) s.prizes = defaultPrizes();
+  upgrade7(s, old); upgrade9(s, old);
   s.guests.forEach(g => { if (!g.type) g.type = g.kid ? 'Kid' : 'Adult'; if (!g.table) g.table = 0; });
   return s;
 }
@@ -248,7 +343,7 @@ function applyOp(s, op) {
       s.prizes.forEach(z => { z.guestId = ''; z.winner = ''; z.at = 0; });
       s.games.forEach(g => { g.pts = [null, null, null, null]; });
       s.judging = {};
-      Object.assign(s.settings, { bingo: [], photoDone: {}, tiebreak: [], delay: 0, scoresHidden: false });
+      Object.assign(s.settings, { bingo: [], photoDone: {}, tiebreak: [], delay: 0, scoresHidden: false, quiz: Object.assign(freshQuiz(), { teams: s.settings.quiz.teams }) });
       break;
     }
   }

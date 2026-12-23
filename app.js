@@ -195,8 +195,20 @@ function spinWheel(cv, names, win, secs, onName) {
 const ordinal = n => n + (n === 1 ? 'st' : n === 2 ? 'nd' : n === 3 ? 'rd' : 'th');
 
 /* ---------- Program times ---------- */
-function program() {
-  return S.settings.flow.map(l => { const p = l.split('|').map(x => x.trim()); return { at: hhmm(p[0]), title: p[1] || '', note: p[2] || '' }; })
+const isShow = t => /perform/i.test(t) && !/award|best/i.test(t);
+/* "Team Performances" is shown as one line per team, in the drawn order. program(true) gives the lines as saved. */
+function program(saved) {
+  const list = savedProgram(); if (saved) return list;
+  return list.flatMap((p, i) => {
+    const one = /^performance (\d)$/i.exec(p.title), who = one && S.settings.perfOrder[one[1] - 1];
+    if (one && who !== undefined) return [Object.assign({}, p, { title: `${p.title}: ${S.settings.groups[who]}` })];
+    if (!isShow(p.title) || !/performances/i.test(p.title)) return [p];
+    const gap = Math.max(1, Math.min(10, Math.floor(((list[i + 1] ? list[i + 1].at : p.at + 20) - p.at) / 4)));
+    return S.settings.perfOrder.map((g, k) => ({ at: p.at + k * gap, title: `Performance ${k + 1}: ${S.settings.groups[g]}`, note: p.note }));
+  });
+}
+function savedProgram() {
+  return S.settings.flow.map(l => { const p = l.split('|').map(x => x.trim()); return { at: hhmm(p[0]), title: p[1] || '', note: (p[2] || '').replace('Fill the whole card. One winner.', 'If your number is called, you are out! Last one standing wins.') }; })
     .filter(p => !isNaN(p.at) && p.title).sort((a, b) => a.at - b.at);
 }
 function programNow() {
@@ -210,9 +222,9 @@ const P = {};
 
 P.home = { title: 'Home', render(el) {
   const here = S.guests.filter(g => g.at).length, n = programNow(), cur = n.list[n.i], left = S.prizes.filter(z => !z.guestId).length;
-  const links = [['welcome', 'Welcome Screen', 'Your title picture for the projector'], ['flow', 'Program Flow', 'The full schedule on one page'], ['register', 'Registration', 'For the laptop at the entrance'], ['raffle', 'Raffle', 'Spin for main and consolation prizes'], ['program', 'Now and Next', 'Current activity with countdown'], ['scores', 'Scoring', 'Points for each game'],
+  const links = [['welcome', 'Welcome Screen', 'Your title picture for the projector'], ['flow', 'Program Flow', 'The full schedule on one page'], ['videos', 'Game Videos', 'Show how each game is played'], ['quiz', 'Ice Breaker Quiz', 'Quiz bee with 4 mixed teams'], ['register', 'Registration', 'For the laptop at the entrance'], ['raffle', 'Raffle', 'Spin for main and consolation prizes'], ['program', 'Now and Next', 'Current activity with countdown'], ['scores', 'Scoring', 'Points for each game'],
     ['performance', 'Performance', 'Judges and scores for each team'], ['board', 'Scoreboard', 'Team standings for the screen'], ['photos', 'Family photos', 'Photo line for each family'], ['slides', 'Photo Slideshow', 'Play your Google Drive photos'], ['timer', 'Game timer', 'Big countdown for games'],
-    ['bingo', 'Bingo', 'Draw numbers and check cards'], ['awards', 'Awarding', 'Reveal the winners'], ['tables', 'Tables', 'Seating for each table'], ['guests', 'Guest list', 'Add names, fix details, print'], ['setup', 'Setup', 'Teams, prizes, rules, backup']];
+    ['bingo', 'Bingo', 'Last one standing wins'], ['awards', 'Awarding', 'Reveal the winners'], ['tables', 'Tables', 'Seating for each table'], ['guests', 'Guest list', 'Add names, fix details, print'], ['setup', 'Setup', 'Teams, prizes, rules, backup']];
   el.innerHTML = `<div class="hero"><div class="script">Chiombon</div><span class="pill">CHRISTMAS THROUGH THE YEARS</span></div>
   <div class="stats"><div><b class="num">${here} / ${S.guests.length}</b><span class="dim">guests registered</span></div><div><b class="num">${left}</b><span class="dim">raffle prizes left</span></div>${cur ? `<div><b>${esc(cur.title)}</b><span class="dim">scheduled now</span></div>` : ''}</div>
   <div class="tiles">${links.map(l => `<a href="#/${l[0]}"><b>${l[1]}</b><span class="dim">${l[2]}</span></a>`).join('')}</div>`;
@@ -319,7 +331,9 @@ function walkIn(typed) {
 /* Raffle */
 const spinLength = type => store.get('spin.' + type, type === 'major' ? 20 : 10);
 let spinning = false, round = store.get('round', 'R1'), skipped = {};
-P.raffle = { title: 'Raffle', render(el) {
+let wantRound = '';
+const nextRound = () => S.settings.rounds.find(r => S.prizes.some(z => z.round === r.id && !z.guestId));
+P.raffle = { title: 'Raffle', enter() { const r = wantRound || (nextRound() || {}).id; wantRound = ''; if (r) { round = r; store.set('round', r); } }, render(el) {
   if (spinning) return;
   const rounds = S.settings.rounds; if (!rounds.some(r => r.id === round)) round = rounds[0].id;
   const mine = S.prizes.filter(z => z.round === round), next = mine.find(z => !z.guestId), type = (next || mine[0] || { type: 'minor' }).type;
@@ -343,12 +357,13 @@ P.raffle = { title: 'Raffle', render(el) {
       <div class="heads"><span>Team</span><span>Last name</span><span>First name</span></div>
       <div class="win" role="img" aria-label="Raffle slot machine"><div class="reel"><div></div></div><div class="reel"><div></div></div><div class="reel"><div></div></div></div>
       <div class="say" id="say">${next && pool.length ? 'Pull the lever!' : ''}</div>
-      <button class="big" id="spin" ${next && pool.length ? '' : 'disabled'}>Spin</button><button class="lever" id="lever" tabindex="-1" aria-hidden="true" ${next && pool.length ? '' : 'disabled'}><i></i></button></div>
+      <button class="big" id="spin" ${next && pool.length ? '' : 'disabled'}>Spin</button>${!next && nextRound() ? `<button class="big" id="nround">Go to ${esc(nextRound().name)}</button>` : ''}<button class="lever" id="lever" tabindex="-1" aria-hidden="true" ${next && pool.length ? '' : 'disabled'}><i></i></button></div>
     <p style="margin-top:18px">${pool.length} ${pool.length === 1 ? 'name' : 'names'} in this draw, ${women ? 'women only' : S.settings.raffleAdultsOnly ? 'adults only' : 'everyone'}${type === 'major' ? `, registered by ${clockText(hhmm(S.settings.cutoff))}` : ''}</p>${short ? `<p class="gold" style="margin-top:8px">${short}</p>` : ''}</div>
     <div class="stack"><label>Raffle round<select id="rsel">${rounds.map(r => { const a = S.prizes.filter(z => z.round === r.id), d = a.filter(z => z.guestId).length; return `<option value="${esc(r.id)}" ${r.id === round ? 'selected' : ''}>${esc(r.time)}  ${esc(r.name)} (${d}/${a.length} drawn)</option>`; }).join('')}</select></label>
     <ul class="prizes" tabindex="0" aria-label="Prizes in this round">${luck ? (next ? `<li class="next"><span><b>${esc(prize.name)}</b><br><span class="dim">Drawing next, ${done.length + 1} of ${mine.length}</span></span></li>` : '') + done.map(row).join('') : mine.map(row).join('')}</ul>${luck && left.length ? `<details class="panel"><summary>${left.length} consolation prizes left</summary><p style="margin-top:10px">${Object.keys(count).map(n => esc(n) + (count[n] > 1 ? ' ×' + count[n] : '')).join('<br>')}</p></details>` : ''}
     <details class="panel"><summary>Raffle options</summary><div class="stack" style="margin-top:12px"><label>Spin time for ${type === 'major' ? 'main' : 'consolation'} prizes<select id="slen">${[5, 10, 15, 20, 30, 45].map(n => `<option value="${n}" ${spinLength(type) === n ? 'selected' : ''}>${n} seconds</option>`).join('')}</select></label><button class="ghost" id="rreset" ${S.prizes.some(z => z.guestId) ? '' : 'disabled'}>Reset the raffle</button></div></details></div></div>`;
   $('.prizes', el).scrollTop = st; idleSlot(pool);
+  if ($('#nround')) { $('#spin').hidden = true; $('#nround').onclick = () => { round = nextRound().id; store.set('round', round); this.render(el); }; }
   $('#lever').onclick = () => $('#spin').click();
   $('#rsel').onchange = e => { round = e.target.value; store.set('round', round); this.render(el); };
   $('#slen').onchange = e => { store.set('spin.' + type, +e.target.value); e.target.blur(); };
@@ -466,22 +481,40 @@ P.judge = { title: 'Score sheet', kiosk: true, render(el) {
 /* Bingo */
 const L = n => 'BINGO'[Math.floor((n - 1) / 15)];
 let auto = null, checked = '';
+/* Last one standing: a card is out as soon as one of its numbers is called. */
+const inPlay = c => (store.get('bingoRow', false) ? c.slice(0, 5) : c).filter(Boolean);
+const givenOut = () => Math.max(2, Math.min(CARDS.length, store.get('bingoCards', 80)));
+const outAt = (c, d) => d.findIndex(n => c.includes(n));          // which call knocked the card out, or -1
+function standing(d) { const a = []; for (let i = 0; i < givenOut(); i++) if (outAt(inPlay(CARDS[i]), d) < 0) a.push(i + 1); return a; }
+const cardList = a => (a.length > 1 ? 'Cards ' + a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1] : 'Card ' + a[0]);
+function bingoState(d) {
+  const now2 = standing(d), before = d.length ? standing(d.slice(0, -1)) : now2;
+  if (now2.length === 1 && d.length) return { left: 1, end: true, big: `${cardList(now2)} is the last one standing!`, small: 'Check the card before announcing the winner.' };
+  if (!now2.length) { let k = d.length; while (k && !standing(d.slice(0, k)).length) k--; const last = standing(d.slice(0, k)); return { left: 0, end: true, big: last.length === 1 ? `${cardList(last)} is the last one standing!` : `It is a tie! ${cardList(last)}`, small: last.length === 1 ? '' : 'They went out on the same number. Settle it with jack-en-poy.' }; }
+  const gone = before.length - now2.length;
+  return { left: now2.length, big: `${now2.length} still standing`, small: !d.length ? 'Everyone, please stand up!' : now2.length <= 6 ? `Still in: ${cardList(now2)}` : gone ? `${gone} out on this number` : 'Nobody is out on this number' };
+}
 function stopAuto() { clearInterval(auto); auto = null; if ($('#auto')) $('#auto').textContent = 'Auto draw'; }
 function drawBall() {
   const d = S.settings.bingo, left = []; for (let i = 1; i <= 75; i++) if (!d.includes(i)) left.push(i);
-  if (!left.length) { stopAuto(); return; }
+  if (!left.length || bingoState(d).end) { stopAuto(); return; }
   const n = left[rand(left.length)]; send('set', { key: 'bingo', value: d.concat(n) }); beep(660, .15, .15);
+  if (bingoState(d.concat(n)).end) { stopAuto(); if (current === 'bingo') P.bingo.render($('#page')); setTimeout(() => { fanfare(); confetti(); }, 600); }
   if (store.get('voice', true) && window.speechSynthesis) { speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(`${L(n)}. ${n}.` + (n > 9 ? ` ${String(n).split('').join(' ')}.` : '')); u.rate = .85; u.lang = 'en-US'; speechSynthesis.speak(u); }
 }
 P.bingo = { title: 'Bingo', render(el) {
-  const d = S.settings.bingo, last = d[d.length - 1], focus = document.activeElement && document.activeElement.id;
-  el.innerHTML = `<div class="bingo"><div class="stack"><div class="ball">${last ? `${L(last)}<b>${last}</b>` : 'Ready'}</div>
+  const d = S.settings.bingo, last = d[d.length - 1], focus = document.activeElement && document.activeElement.id, st = bingoState(d), row = store.get('bingoRow', false), open = $('#bopt') && $('#bopt').open;
+  el.innerHTML = `<div class="brule"><h1>If your number is called, you're out!</h1><p>Last one standing wins.${row ? ' Use only the TOP ROW of your card.' : ''}</p></div><div class="bingo"><div class="stack"><div class="ball">${last ? `${L(last)}<b>${last}</b>` : 'Ready'}</div>
     <div class="last">${d.slice(-5, -1).reverse().map(n => `<span>${L(n)} ${n}</span>`).join('')}</div>
-    <button class="big" id="draw" ${d.length > 74 ? 'disabled' : ''}>Draw number</button>
-    <div class="row"><button class="ghost" id="auto" style="flex:1">${auto ? 'Pause' : 'Auto draw'}</button><label style="display:flex;align-items:center;gap:8px"><input type="number" id="sec" min="4" max="60" value="${store.get('sec', 10)}" style="width:76px;margin:0"> sec</label></div>
+    <button class="big" id="draw" ${st.end ? 'disabled' : ''}>Draw number</button>
+    <div class="row"><button class="ghost" id="auto" style="flex:1" ${st.end ? 'disabled' : ''}>${auto ? 'Pause' : 'Auto draw'}</button><label style="display:flex;align-items:center;gap:8px"><input type="number" id="sec" min="4" max="60" value="${store.get('sec', 10)}" style="width:76px;margin:0"> sec</label></div>
     <label class="check"><input type="checkbox" id="voice" ${store.get('voice', true) ? 'checked' : ''}> Say the numbers out loud</label></div>
-    <div class="stack"><div class="board">${[0, 1, 2, 3, 4].map(r => `<span class="l">${'BINGO'[r]}</span>` + Array.from({ length: 15 }, (_, i) => { const n = r * 15 + i + 1; return `<span class="${n === last ? 'new' : d.includes(n) ? 'hit' : ''}">${n}</span>`; }).join('')).join('')}</div>
-    <div class="row between"><p class="dim">${d.length} of 75 drawn. Fill the whole card to win.</p><div class="row"><button class="go" id="chk">Check a card</button><button class="ghost" id="back" ${d.length ? '' : 'disabled'}>Undo last</button><button class="ghost" id="new" ${d.length ? '' : 'disabled'}>New game</button></div></div></div></div>`;
+    <div class="stack"><div class="stand ${st.end ? 'end' : ''}" role="status"><b>${st.big}</b><span>${st.small}</span></div><div class="board">${[0, 1, 2, 3, 4].map(r => `<span class="l">${'BINGO'[r]}</span>` + Array.from({ length: 15 }, (_, i) => { const n = r * 15 + i + 1; return `<span class="${n === last ? 'new' : d.includes(n) ? 'hit' : ''}">${n}</span>`; }).join('')).join('')}</div>
+    <div class="row between"><p class="dim">${d.length} ${d.length === 1 ? 'number' : 'numbers'} called</p><div class="row"><button class="go" id="chk">Check a card</button><button class="ghost" id="back" ${d.length ? '' : 'disabled'}>Undo last</button><button class="ghost" id="new" ${d.length ? '' : 'disabled'}>New game</button></div></div>
+    <details class="panel" id="bopt" ${open ? 'open' : ''}><summary>Game options</summary><div class="stack" style="margin-top:12px"><label>Cards given out: card 1 up to card<input type="number" id="bn" min="2" max="${CARDS.length}" value="${givenOut()}" style="max-width:140px;display:block"></label>
+      <label>Numbers that count<select id="brow" ${d.length ? 'disabled' : ''}><option value="">Whole card (fast game, about 10 calls)</option><option value="1" ${row ? 'selected' : ''}>Top row only (longer game, about 40 calls)</option></select></label></div></details></div></div>`;
+  $('#bn').onchange = e => { store.set('bingoCards', Math.max(2, Math.min(CARDS.length, Math.round(+e.target.value) || 80))); this.render(el); };
+  $('#brow').onchange = e => { store.set('bingoRow', !!e.target.value); this.render(el); };
   $('#draw').onclick = drawBall;
   $('#auto').onclick = () => { if (auto) { stopAuto(); return; } const s = Math.max(4, +$('#sec').value || 10); drawBall(); auto = setInterval(drawBall, s * 1000); $('#auto').textContent = 'Pause'; };
   $('#sec').onchange = e => { const v = Math.max(4, Math.min(60, +e.target.value || 10)); e.target.value = v; store.set('sec', v); if (auto) { clearInterval(auto); auto = setInterval(drawBall, v * 1000); } };
@@ -490,13 +523,12 @@ P.bingo = { title: 'Bingo', render(el) {
   $('#new').onclick = () => { stopAuto(); ask('Start a new game?', 'All drawn numbers will be cleared.', 'New game', () => send('set', { key: 'bingo', value: [] })); };
   $('#chk').onclick = () => { stopAuto(); checkCard(); };
   if (focus && $('#' + focus)) $('#' + focus).focus();
-}, update(el) { this.render(el); }, leave: stopAuto };
+}, update(el) { if (!(document.activeElement && /^(bn|sec|brow)$/.test(document.activeElement.id))) this.render(el); }, leave: stopAuto };
 function checkCard() {
   const m = modal(`<div class="stack"><h2>Check a card</h2><label>Card number, 1 to ${CARDS.length}<input id="cn" type="number" min="1" max="${CARDS.length}" inputmode="numeric"></label><div id="cres"></div>
     <details><summary>Using your own printed cards?</summary><label style="margin-top:10px">Type the 24 numbers with spaces<textarea id="own" rows="3" inputmode="numeric"></textarea></label></details><button class="ghost" id="cx">Close</button></div>`, true);
-  const show = c => { const d = S.settings.bingo, miss = c.filter(n => n && !d.includes(n)), last = d[d.length - 1];
-    $('#cres').innerHTML = `<div class="bcard">${c.map(n => `<span class="${!n || d.includes(n) ? 'ok' : ''}">${n || 'FREE'}</span>`).join('')}</div><h2 style="text-align:center" class="${miss.length ? '' : 'gold'}">${miss.length ? `Not yet. ${miss.length} still not drawn` : 'BINGO! This card wins'}</h2>${!miss.length && last && !c.includes(last) ? `<p style="text-align:center">This card was already full before ${L(last)} ${last} was called.</p>` : ''}`;
-    if (!miss.length) { fanfare(); confetti(); } };
+  const show = c => { const d = S.settings.bingo, use = inPlay(c), k = outAt(use, d);
+    $('#cres').innerHTML = `<div class="bcard">${c.map(n => `<span class="${n && use.includes(n) ? d.includes(n) ? 'bad' : 'ok' : 'off'}">${n || 'FREE'}</span>`).join('')}</div><h2 style="text-align:center">${k < 0 ? 'Still standing! No number on this card was called' : `Out on ${L(d[k])} ${d[k]}, call number ${k + 1}`}</h2>`; };
   $('#cn', m).oninput = e => { const n = +e.target.value; $('#cres').innerHTML = ''; clearTimeout(checked); checked = setTimeout(() => { if (CARDS[n - 1]) show(CARDS[n - 1]); else if (e.target.value) $('#cres').textContent = `Cards are numbered 1 to ${CARDS.length}.`; }, 450); };
   $('#own', m).oninput = e => { const a = [...new Set((e.target.value.match(/\d+/g) || []).map(Number).filter(n => n > 0 && n < 76))]; if (a.length === 24) show(a.slice(0, 12).concat(0, a.slice(12))); else $('#cres').textContent = `${a.length} of 24 numbers typed`; };
   $('#cx', m).onclick = closeModal;
@@ -506,10 +538,11 @@ function checkCard() {
 let tick, ed = null, wantEdit = false, edUndo = null, edShift = true;
 const hm = m => String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
 function startEdit(list) { ed = list.map(p => ({ at: p.at, title: p.title, note: p.note })); edUndo = null; }
+const rows = flow => flow.map(l => { const p = l.split('|').map(x => x.trim()); return { at: hhmm(p[0]), title: p[1], note: p[2] || '' }; });
 function renderEdit(el) {
   clearInterval(tick);
   el.innerHTML = `<div class="stack wide"><div class="row between"><h1>Edit program</h1><div class="row"><button class="go" data-save>Save program</button><button class="ghost" data-cancel>Cancel</button></div></div>
-  <div class="row between"><label class="check"><input type="checkbox" id="esh" ${edShift ? 'checked' : ''}> When I change a time, move everything after it too</label><div class="row">${edUndo ? '<button class="ghost small" id="eun">Undo remove</button>' : ''}<button class="ghost small" id="eor">Use the original program</button></div></div>
+  <div class="row between"><label class="check"><input type="checkbox" id="esh" ${edShift ? 'checked' : ''}> When I change a time, move everything after it too</label><div class="row">${edUndo ? '<button class="ghost small" id="eun">Undo remove</button>' : ''}${S.settings.oldFlow.length ? '<button class="ghost small" id="eold">Bring back my earlier program</button>' : ''}<button class="ghost small" id="eor">Use the standard program</button></div></div>
   <div class="elist">${ed.map((r, i) => `<div class="erow"><input type="time" data-et="${i}" value="${hm(r.at)}" aria-label="Time"><input data-en="${i}" value="${esc(r.title)}" placeholder="Activity" aria-label="Activity"><input data-eo="${i}" value="${esc(r.note)}" placeholder="Emcee note" aria-label="Emcee note"><button class="ghost small" data-ea="${i}">Add below</button><button class="small" data-ex="${i}">Remove</button></div>`).join('')}</div>
   ${ed.length ? '' : '<p>The program is empty.</p>'}<div class="row"><button class="ghost" id="eadd">Add activity at the end</button><button class="go" data-save>Save program</button></div></div>`;
   const again = f => { const y = scrollY; renderEdit(el); scrollTo(0, y); if (f && $(f)) { $(f).focus(); } };
@@ -521,12 +554,13 @@ function renderEdit(el) {
   $$('[data-ea]').forEach(b => b.onclick = () => add(+b.dataset.ea)); $('#eadd').onclick = () => add(ed.length - 1);
   $$('[data-ex]').forEach(b => b.onclick = () => { const i = +b.dataset.ex; edUndo = { i, r: ed.splice(i, 1)[0] }; again(); toast(`${edUndo.r.title || 'Activity'} removed`); });
   if ($('#eun')) $('#eun').onclick = () => { ed.splice(edUndo.i, 0, edUndo.r); edUndo = null; again(); };
-  $('#eor').onclick = () => ask('Use the original program?', 'Your changes to the schedule will be replaced. You can still tap Cancel afterwards.', 'Use original', () => { startEdit(defaultSettings().flow.map(l => { const p = l.split('|').map(x => x.trim()); return { at: hhmm(p[0]), title: p[1], note: p[2] || '' }; })); again(); });
+  $('#eor').onclick = () => ask('Use the standard program?', 'Your changes to the schedule will be replaced. You can still tap Cancel afterwards.', 'Use standard', () => { startEdit(rows(defaultSettings().flow)); again(); });
+  if ($('#eold')) $('#eold').onclick = () => ask('Bring back your earlier program?', 'This is your schedule from before the raffles were added between activities. The raffle rounds will not match it. You can still tap Cancel afterwards.', 'Bring it back', () => { startEdit(rows(S.settings.oldFlow)); again(); });
   $$('[data-cancel]').forEach(b => b.onclick = () => { ed = null; P.program.render(el); });
   $$('[data-save]').forEach(b => b.onclick = () => { const c = v => cleanText(v.replace(/\|/g, '/')), v = ed.filter(r => c(r.title)).sort((a, b) => a.at - b.at).map(r => `${hm(r.at)} | ${c(r.title)} | ${c(r.note)}`);
     if (!v.length) return toast('Add at least one activity'); ed = null; send('set', { key: 'flow', value: v }); toast('Program saved'); P.program.render(el); scrollTo(0, 0); });
 }
-P.program = { title: 'Now and Next', enter() { if (wantEdit) { wantEdit = false; startEdit(program()); } }, update(el) { if (!ed) this.render(el); }, render(el) {
+P.program = { title: 'Now and Next', enter() { if (wantEdit) { wantEdit = false; startEdit(program(true)); } }, update(el) { if (!ed) this.render(el); }, render(el) {
   if (ed) return renderEdit(el);
   const { list, i, t } = programNow(), c = list[i], n = list[i + 1], left = n ? n.at - t : 0;
   const mm = Math.floor(left), ss = Math.floor((left - mm) * 60), late = S.settings.delay;
@@ -535,27 +569,137 @@ P.program = { title: 'Now and Next', enter() { if (wantEdit) { wantEdit = false;
     ${n ? `<div class="panel row between"><div><span class="dim">Next at ${clockText(n.at + late)}</span><h2 style="font-size:32px">${esc(n.title)}</h2></div>${left < 100 ? `<div class="clock num">${mm}:${String(ss).padStart(2, '0')}</div>` : ''}</div>` : ''}
     <div class="row between"><p class="dim">${late ? `Running ${late > 0 ? late + ' minutes late' : -late + ' minutes early'}. Times below are adjusted.` : 'On schedule'}</p><div class="row noprint"><button class="small go" id="edit">Edit program</button><button class="ghost small" data-d="-5">5 min earlier</button><button class="ghost small" data-d="5">5 min later</button>${late ? '<button class="ghost small" data-d="0">Back on schedule</button>' : ''}</div></div>
     <ol class="plist">${list.map((p, k) => `<li class="${k < i ? 'past' : k === i ? 'cur' : ''}"><b class="num">${clockText(p.at + late)}</b><span><b>${esc(p.title)}</b><br><span class="dim">${esc(p.note)}</span></span></li>`).join('')}</ol></div>`;
-  $('#edit').onclick = () => { startEdit(program()); renderEdit(el); scrollTo(0, 0); };
+  $('#edit').onclick = () => { startEdit(program(true)); renderEdit(el); scrollTo(0, 0); };
   $$('[data-d]').forEach(b => b.onclick = () => send('set', { key: 'delay', value: +b.dataset.d ? late + +b.dataset.d : 0 }));
   clearInterval(tick); tick = setInterval(() => { if (!ed && !el.matches(':active') && $('#modal').hidden) this.render(el); }, 1000);
 }, leave() { clearInterval(tick); ed = null; } };
 
 /* The whole program on one page, for the screen or for printing */
-const KINDS = [[/raffle|main prize/i, 'raffle', 'Raffle'], [/bingo/i, 'bingo', 'Bingo'], [/award/i, 'awards', 'Awards'], [/kids/i, 'timer', 'Kids'], [/game/i, 'scores', 'Game'], [/performance/i, 'performance', 'Show'], [/dinner|photo/i, 'photos', 'Dinner'], [/regist/i, 'register', 'Arrival']];
+const KINDS = [[/ice breaker|quiz/i, 'quiz', 'Quiz'], [/raffle|main prize/i, 'raffle', 'Raffle'], [/bingo/i, 'bingo', 'Bingo'], [/award/i, 'awards', 'Awards'], [/kids/i, 'videos', 'Kids'], [/game/i, 'videos', 'Game'], [/performance/i, 'performance', 'Show'], [/dinner|photo/i, 'photos', 'Dinner'], [/regist/i, 'register', 'Arrival']];
 P.flow = { title: 'Program Flow', render(el) {
   const { list, i } = programNow(), late = S.settings.delay, notes = store.get('notes', false);
   el.innerHTML = `<div class="flowhead"><div><h1>Program Flow</h1><p class="dim">${late ? `Times adjusted, running ${Math.abs(late)} minutes ${late > 0 ? 'late' : 'early'}` : clockText(list[0] ? list[0].at : 0) + ' to ' + clockText(list.length ? list[list.length - 1].at : 0)}</p></div>
     <div class="row noprint"><button class="ghost small" id="fn">${notes ? 'Hide emcee notes' : 'Show emcee notes'}</button><button class="ghost small" id="fe">Edit program</button><button class="ghost small" id="fp">Print</button></div></div>
-  <ol class="flow ${notes ? 'notes' : ''}">${list.map((p, k) => { const m = KINDS.find(x => x[0].test(p.title)); return `<li class="${k < i ? 'past' : k === i ? 'cur' : ''}"><span class="t num">${clockText(p.at + late)}</span><span class="b"><b>${m ? `<a href="#/${m[1]}">${esc(p.title)}</a>` : esc(p.title)}</b>${notes && p.note ? `<span class="n">${esc(p.note)}</span>` : ''}</span>${m ? `<span class="k k-${m[1]}">${m[2]}</span>` : ''}</li>`; }).join('')}</ol>`;
-  $('#fn').onclick = () => { store.set('notes', !notes); this.render(el); }; $('#fp').onclick = () => print(); $('#fe').onclick = () => { wantEdit = true; location.hash = '#/program'; };
+  ${list.some(p => isShow(p.title)) ? '' : '<div class="panel row between noprint" style="margin-bottom:16px"><p>The team performances are not in your program.</p><button class="go" id="fadd">Add them</button></div>'}
+  <ol class="flow ${notes ? 'notes' : ''}">${list.map((p, k) => { const m = KINDS.find(x => x[0].test(p.title)); return `<li class="${k < i ? 'past' : k === i ? 'cur' : ''} ${m && m[1] === 'raffle' ? 'thin' : ''}"><span class="t num">${clockText(p.at + late)}</span><span class="b"><b>${m ? `<a href="#/${m[1]}" data-go="${esc(p.title)}">${esc(p.title)}</a>` : esc(p.title)}</b>${notes && p.note ? `<span class="n">${esc(p.note)}</span>` : ''}</span>${m ? `<span class="k k-${m[1]}">${m[2]}</span>` : ''}</li>`; }).join('')}</ol>`;
+  $$('[data-go]').forEach(a => a.onclick = () => { const t = plain(a.dataset.go), r = S.settings.rounds.find(x => t === plain(x.name) || t.startsWith(plain(x.name) + ':')); if (r) wantRound = r.id; const v = gameList().find(x => plain(x.name) === t); if (v) vsel = v.id; });
+  $('#fn').onclick = () => { store.set('notes', !notes); this.render(el); }; $('#fp').onclick = () => print(); if ($('#fadd')) $('#fadd').onclick = () => { send('set', { key: 'flow', value: S.settings.flow.concat(defaultSettings().flow.filter(l => /\| Performance \d/.test(l))).sort((a, b) => hhmm(a) - hhmm(b)) }); toast('Team performances added'); this.render(el); }; $('#fe').onclick = () => { wantEdit = true; location.hash = '#/program'; };
   clearInterval(tick); tick = setInterval(() => { if (programNow().i !== i && !el.matches(':active')) this.render(el); }, 2000);
 }, leave() { clearInterval(tick); } };
+
+/* Game videos: show everyone how a game is played */
+let vsel = '', vedit = false, vdraft = null;
+function gameList() {
+  const v = S.settings.videos, base2 = S.games.map(g => ({ id: g.id, name: g.name })).concat([1, 2].map(n => ({ id: 'K' + n, name: `Kids' Game ${n}` })));
+  const out = base2.map(b => Object.assign({ url: '', how: '' }, v.find(x => x.id === b.id), /^G/.test(b.id) ? { name: b.name } : {}, { id: b.id })).map(x => Object.assign({}, x, { name: x.name || base2.find(b => b.id === x.id).name }));
+  return out.concat(v.filter(x => !base2.some(b => b.id === x.id)));
+}
+function player(url) {
+  let u; try { u = new URL(url.trim()); } catch (e) { return ''; }
+  if (!/^https?:$/.test(u.protocol)) return '';
+  const h = u.hostname.replace(/^(www|m|web)\./, ''), frame = s => `<iframe src="${esc(s)}" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen referrerpolicy="strict-origin-when-cross-origin" title="Game video"></iframe>`; let m;
+  if (h === 'youtu.be') m = /^\/([\w-]{11})/.exec(u.pathname); else if (/(^|\.)youtube(-nocookie)?\.com$/.test(h)) m = /^\/(?:shorts|embed|live)\/([\w-]{11})/.exec(u.pathname) || /^([\w-]{11})/.exec(u.searchParams.get('v') || '');
+  if (m) return frame(`https://www.youtube-nocookie.com/embed/${m[1]}?rel=0&playsinline=1`);
+  if (h === 'drive.google.com') { m = /\/file\/d\/([\w-]{15,})/.exec(u.pathname) || /^([\w-]{15,})$/.exec(u.searchParams.get('id') || ''); if (m) return frame(`https://drive.google.com/file/d/${m[1]}/preview`); }
+  if (h === 'tiktok.com') { m = /\/video\/(\d+)/.exec(u.pathname); if (m) return frame(`https://www.tiktok.com/player/v1/${m[1]}`); }
+  if (h === 'facebook.com' || h === 'fb.watch') return frame('https://www.facebook.com/plugins/video.php?show_text=false&href=' + encodeURIComponent(u.href));
+  if (h === 'vimeo.com') { m = /^\/(\d+)/.exec(u.pathname); if (m) return frame(`https://player.vimeo.com/video/${m[1]}`); }
+  if (/\.(mp4|webm|mov|m4v)$/i.test(u.pathname)) return `<video src="${esc(u.href)}" controls playsinline></video>`;
+  return '';
+}
+P.videos = { title: 'Game Videos', render(el) {
+  const list = gameList(); if (!list.some(x => x.id === vsel)) vsel = list[0].id; const g = list.find(x => x.id === vsel), at = list.indexOf(g);
+  if (vedit) {
+    if (vdraft) list.splice(0, list.length, ...vdraft);
+    el.innerHTML = `<form id="vf" class="stack wide"><div class="row between"><h1>Edit game videos</h1><div class="row"><button class="go">Save</button><button type="button" class="ghost" id="vc">Cancel</button></div></div>
+      <p>Paste a link from YouTube, Google Drive, TikTok or Facebook. For Google Drive, share the video as Anyone with the link.</p>
+      <div class="elist">${list.map(x => `<div class="vrow"><input data-vn="${esc(x.id)}" value="${esc(x.name)}" aria-label="Game name"><input data-vu="${esc(x.id)}" value="${esc(x.url)}" placeholder="Video link" aria-label="Video link"><textarea data-vh="${esc(x.id)}" rows="2" placeholder="How to play (optional)" aria-label="How to play">${esc(x.how)}</textarea></div>`).join('')}</div>
+      <div class="row"><button type="button" class="ghost" id="va">Add another game</button><button class="go">Save</button></div></form>`;
+    const read = () => list.map(x => ({ id: x.id, name: cleanText($(`[data-vn="${x.id}"]`).value), url: $(`[data-vu="${x.id}"]`).value.trim().slice(0, 500), how: $(`[data-vh="${x.id}"]`).value.trim().slice(0, 600) }));
+    const save = () => { const v = read().filter(x => /^[GK]\d$/.test(x.id) || x.name), ops = [['set', { key: 'videos', value: v }]]; S.games.forEach(y => { const n = v.find(x => x.id === y.id); if (n && n.name && n.name !== y.name) ops.push(['game', { id: y.id, name: n.name }]); }); sendAll(ops); };
+    $('#vf').onsubmit = e => { e.preventDefault(); vedit = false; save(); toast('Game videos saved'); this.render(el); };
+    $('#vc').onclick = () => { vedit = false; this.render(el); };
+    $('#va').onclick = () => { const id = 'X' + uid(), v = read().concat({ id, name: '', url: '', how: '' }); vdraft = v; this.render(el); $(`[data-vn="${id}"]`).focus(); };
+    return;
+  }
+  const p = g.url ? player(g.url) : '';
+  el.innerHTML = `<div class="vids"><div class="stack"><button class="ghost" id="ve">Edit videos</button><div class="vlist">${list.map(x => `<button data-v="${esc(x.id)}" class="${x.id === vsel ? 'on' : ''}">${esc(x.name)}${x.url ? '' : '<small>No video yet</small>'}</button>`).join('')}</div></div>
+    <div class="stack"><h1>${esc(g.name)}</h1>${g.how ? `<p class="how">${esc(g.how).replace(/\n/g, '<br>')}</p>` : ''}
+    ${p ? `<div class="screen">${p}</div>` : `<div class="screen none"><p>${g.url ? 'This link cannot play inside the page.' : 'No video yet. Tap Edit videos and paste a link.'}</p></div>`}
+    <div class="row between">${/^https?:/i.test(g.url) ? `<a class="btn" href="${esc(g.url)}" target="_blank" rel="noopener">Open video in a new tab</a>` : '<span></span>'}<div class="row"><button class="ghost" id="vp" ${at ? '' : 'disabled'}>Previous game</button><button class="ghost" id="vx" ${at < list.length - 1 ? '' : 'disabled'}>Next game</button></div></div></div></div>`;
+  this.key = vsel + g.url + g.how + g.name;
+  $$('[data-v]').forEach(b => b.onclick = () => { vsel = b.dataset.v; this.render(el); }); $('#ve').onclick = () => { vedit = true; vdraft = null; this.render(el); };
+  $('#vp').onclick = () => { vsel = list[at - 1].id; this.render(el); }; $('#vx').onclick = () => { vsel = list[at + 1].id; this.render(el); };
+}, update(el) { if (vedit) return; const g = gameList().find(x => x.id === vsel); if (!g || this.key !== vsel + g.url + g.how + g.name) this.render(el); }, leave() { vedit = false; vdraft = null; } };
+
+/* Ice breaker quiz: Set 1 and Set 2, then the two winners meet in the final */
+let qview = '', qdraft = null, qpart = 's1', qEnd = 0, qInt = 0;
+const SETS = { s1: 'Set 1', s2: 'Set 2', f: 'Final Round' };
+P.quiz = { title: 'Ice Breaker Quiz', render(el) {
+  const z = clone(S.settings.quiz), Q = S.settings.quizQs, put = () => send('set', { key: 'quiz', value: z });
+  const sides = k => k === 's1' ? [0, 1] : k === 's2' ? [2, 3] : [z.win.s1, z.win.s2], nm = i => i === null || i === undefined ? '?' : esc(z.teams[i].name);
+  clearInterval(qInt);
+  if (qview === 'edit') {
+    const D = qdraft || (qdraft = clone(Q)), parts = [['s1', 'Set 1'], ['s2', 'Set 2'], ['f', 'Final Round'], ['tie', 'Tie-breakers']], cur = D[qpart];
+    el.innerHTML = `<div class="stack wide"><div class="row between"><h1>Edit questions</h1><div class="row"><button class="go" data-qsave>Save questions</button><button class="ghost" id="qc">Cancel</button></div></div>
+      <div class="tabs">${parts.map(p => `<button data-qp="${p[0]}" class="${p[0] === qpart ? 'on' : ''}">${p[1]} (${D[p[0]].length})</button>`).join('')}</div>
+      <p>${qpart === 'tie' ? 'These are used only when two teams have the same score.' : 'Every question here is asked, from top to bottom.'} The answers show on this page, so keep it off the big screen.</p>
+      <div class="elist">${cur.map((x, i) => `<div class="qrow"><b class="num">${i + 1}</b><input data-qq="${i}" value="${esc(x[0])}" placeholder="Question" aria-label="Question ${i + 1}"><input data-qan="${i}" value="${esc(x[1])}" placeholder="Answer" aria-label="Answer ${i + 1}"><button class="ghost small" data-qu="${i}" ${i ? '' : 'disabled'}>Move up</button><button class="small" data-qd="${i}">Remove</button></div>`).join('')}</div>
+      <div class="row"><button class="ghost" id="qadd">Add a question</button><button class="go" data-qsave>Save questions</button></div></div>`;
+    const again = f => { const y = scrollY; this.render(el); scrollTo(0, y); if (f && $(f)) $(f).focus(); };
+    $$('[data-qp]').forEach(b => b.onclick = () => { qpart = b.dataset.qp; this.render(el); });
+    $$('[data-qq]').forEach(x => x.oninput = () => { cur[x.dataset.qq][0] = x.value; }); $$('[data-qan]').forEach(x => x.oninput = () => { cur[x.dataset.qan][1] = x.value; });
+    $$('[data-qd]').forEach(b => b.onclick = () => { cur.splice(+b.dataset.qd, 1); again(); }); $$('[data-qu]').forEach(b => b.onclick = () => { const i = +b.dataset.qu; [cur[i - 1], cur[i]] = [cur[i], cur[i - 1]]; again(); });
+    $('#qadd').onclick = () => { cur.push(['', '']); again(`[data-qq="${cur.length - 1}"]`); };
+    $('#qc').onclick = () => { qview = ''; qdraft = null; this.render(el); };
+    $$('[data-qsave]').forEach(b => b.onclick = () => {
+      const v = {}; for (const p of parts) { v[p[0]] = D[p[0]].map(x => [x[0].trim(), x[1].trim()]).filter(x => x[0] || x[1]); const i = v[p[0]].findIndex(x => !x[0] || !x[1]);
+        if (i >= 0) { D[p[0]] = v[p[0]]; qpart = p[0]; this.render(el); return toast(`${p[1]}, number ${i + 1} needs ${v[p[0]][i][0] ? 'an answer' : 'a question'}`); } if (!v[p[0]].length) { qpart = p[0]; this.render(el); return toast(`${p[1]} needs at least one question`); } }
+      qview = ''; qdraft = null; send('set', { key: 'quizQs', value: v }); toast('Questions saved'); this.render(el); scrollTo(0, 0); });
+    return;
+  }
+  if (qview === 'teams') {
+    const here = S.guests.filter(g => g.at && g.type !== 'Kid'), n = store.get('qsize', 5);
+    el.innerHTML = `<div class="stack wide"><div class="row between"><h1>Quiz teams</h1><div class="row"><button class="go" id="qs">Save teams</button><button class="ghost" id="qc">Cancel</button></div></div>
+      <div class="panel row"><label style="display:flex;gap:10px;align-items:center">Members per team<select id="qn" style="margin:0;width:90px">${[4, 5, 6].map(k => `<option ${k === n ? 'selected' : ''}>${k}</option>`).join('')}</select></label><button id="qr" ${here.length < 4 ? 'disabled' : ''}>Pick members at random</button><p class="dim">${here.length < 4 ? 'Available when guests have registered.' : `Picks from ${here.length} registered adults and students, mixing the 4 color teams.`}</p></div>
+      <div class="cols">${z.teams.map((t, i) => `<section class="panel stack"><label>Team name<input data-qt="${i}" value="${esc(t.name)}"></label><label>Members, one per line<textarea data-qm="${i}" rows="6">${esc(t.members.join('\n'))}</textarea></label></section>`).join('')}</div></div>`;
+    $('#qc').onclick = () => { qview = ''; this.render(el); }; $('#qn').onchange = e => { store.set('qsize', +e.target.value); };
+    $('#qr').onclick = () => { const size = +$('#qn').value, by = [0, 1, 2, 3, 4].map(g => mix(here.filter(x => x.group === g))), out = [[], [], [], []]; let k = 0;      // deal like cards, color by color
+      const deck = by.flat(); const want = Math.min(size * 4, deck.length), pickd = []; while (pickd.length < want) { for (const b of by) if (b.length && pickd.length < want) pickd.push(b.pop()); }
+      pickd.sort((a, b) => a.group - b.group).forEach(p => out[k++ % 4].push(p.name)); $$('[data-qm]').forEach(t => { t.value = out[t.dataset.qm].join('\n'); }); };
+    $('#qs').onclick = () => { $$('[data-qt]').forEach(x => { z.teams[x.dataset.qt] = { name: cleanText(x.value) || 'Team ' + (+x.dataset.qt + 1), members: $(`[data-qm="${x.dataset.qt}"]`).value.split('\n').map(cleanText).filter(Boolean) }; }); qview = ''; put(); this.render(el); };
+    return;
+  }
+  if (z.set) {
+    const k = z.set, pair = sides(k), list = z.inTie ? Q.tie : Q[k], item = list[(z.inTie ? z.tie : z.q) % list.length], sc = z.score[k], last = z.inTie || z.q >= Q[k].length - 1, done = z.win[k] !== null;
+    if (done) {
+      el.innerHTML = `<div class="reveal"><p style="font-size:28px">${k === 'f' ? 'Ice Breaker Champion' : `${SETS[k]} winner`}</p><div class="winner">${nm(z.win[k])}</div><p style="font-size:26px">${nm(pair[0])} ${sc[0]}, ${nm(pair[1])} ${sc[1]}</p>${z.teams[z.win[k]].members.length ? `<p style="font-size:21px;max-width:900px">${z.teams[z.win[k]].members.map(esc).join(', ')}</p>` : ''}</div><div class="row" style="justify-content:center"><button class="big" id="qhome">${k === 'f' ? 'Finish' : 'Continue'}</button><button class="ghost" id="qund">Back to the last question</button></div>`;
+      $('#qhome').onclick = () => { z.set = ''; put(); }; $('#qund').onclick = () => { z.win[k] = null; put(); }; return;
+    }
+    el.innerHTML = `<div class="quiz"><div class="row between"><span class="pill">${SETS[k]}</span><b style="font-size:22px">${z.inTie ? 'Tie-breaker' : `Question ${z.q + 1} of ${Q[k].length}`}</b><button class="ghost small" id="qx">All sets</button></div>
+      <div class="ques"><h1>${esc(item[0])}</h1><div class="ans">${z.open ? esc(item[1]) : `<span id="qsec">&nbsp;</span>`}</div></div>
+      <div class="vs">${[0, 1].map(i => `<div class="qteam"><h2>${nm(pair[i])}</h2><b class="num">${sc[i]}</b><div class="row" style="justify-content:center"><button class="go" data-up="${i}">Correct +1</button><button class="ghost" data-dn="${i}" ${sc[i] ? '' : 'disabled'} aria-label="Take one point from ${nm(pair[i])}">−1</button></div></div>`).join('')}</div>
+      <div class="row" style="justify-content:center"><button class="ghost" id="qt">Start 10-second timer</button><button class="big" id="qa">${z.open ? 'Hide answer' : 'Show answer'}</button><button class="big ghost" id="qnx">${last ? (sc[0] === sc[1] ? 'Tie-breaker question' : 'Show winner') : 'Next question'}</button></div></div>`;
+    $$('[data-up]').forEach(b => b.onclick = () => { sc[b.dataset.up]++; z.open = true; qEnd = 0; beep(784, .2, .2); beep(1047, .3, .2, 'triangle', .12); put(); }); $$('[data-dn]').forEach(b => b.onclick = () => { sc[b.dataset.dn]--; put(); });
+    $('#qa').onclick = () => { z.open = !z.open; qEnd = 0; put(); }; $('#qx').onclick = () => { z.set = ''; qEnd = 0; put(); };
+    $('#qnx').onclick = () => { qEnd = 0; if (!last) z.q++; else if (sc[0] === sc[1]) { if (z.inTie) z.tie++; z.inTie = true; } else { if (z.inTie) z.tie++; z.win[k] = pair[sc[0] > sc[1] ? 0 : 1]; if (k !== 'f' && z.win.f === null) z.score.f = [0, 0]; } z.open = false; const w = z.win[k] !== null; put(); if (w) { fanfare(); confetti(); } };
+    const show2 = () => { const s = $('#qsec'); if (!s || !qEnd) return; const left = Math.ceil((qEnd - Date.now()) / 1000); if (left !== show2.p && left > 0) beep(left < 4 ? 900 : 600, .08, .15, 'square'); show2.p = left; s.textContent = left > 0 ? left : 'Time is up!'; if (left <= 0) { qEnd = 0; beep(200, .5, .3, 'sawtooth'); clearInterval(qInt); } };
+    $('#qt').onclick = () => { qEnd = Date.now() + 10000; show2.p = 0; clearInterval(qInt); qInt = setInterval(show2, 120); show2(); }; if (qEnd) qInt = setInterval(show2, 120);
+    return;
+  }
+  const card = (k, ok) => { const p = sides(k), w = z.win[k]; return `<section class="panel stack qset ${k}"><h2>${SETS[k]}</h2><div class="qlines">${p.map((t, i) => `<div class="qline ${w !== null && w === t ? 'won' : ''}"><div><b>${t === null ? `Winner of Set ${i + 1}` : nm(t)}</b>${t !== null && z.teams[t].members.length && k !== 'f' ? `<small>${z.teams[t].members.map(esc).join(', ')}</small>` : ''}</div><span class="num">${w !== null || z.score[k].some(Boolean) ? z.score[k][i] : ''}</span></div>`).join('')}</div><button class="${w === null ? 'big' : 'ghost'}" data-set="${k}" ${ok ? '' : 'disabled'}>${w === null ? 'Start' : 'Play again'}</button></section>`; };
+  el.innerHTML = `<div class="stack wide"><div class="row between"><div><h1>Ice Breaker Quiz</h1><p>The winners of Set 1 and Set 2 meet in the final round.</p></div><div class="row"><button class="ghost" id="qte">Teams</button><button class="go" id="qed">Edit questions</button><button class="ghost" id="qre">Start over</button></div></div>
+    <div class="bracket">${card('s1', true)}${card('s2', true)}${card('f', z.win.s1 !== null && z.win.s2 !== null)}</div></div>`;
+  $$('[data-set]').forEach(b => b.onclick = () => { const k = b.dataset.set, go = () => { z.set = k; z.q = 0; z.open = false; z.inTie = false; z.score[k] = [0, 0]; z.win[k] = null; if (k !== 'f') { z.win.f = null; z.score.f = [0, 0]; } put(); }; if (z.win[k] !== null || z.score[k].some(Boolean)) ask(`Play ${SETS[k]} again?`, 'Its score will start from zero.', 'Play again', go); else go(); });
+  $('#qte').onclick = () => { qview = 'teams'; this.render(el); }; $('#qed').onclick = () => ask('Open the questions?', 'The answers will show on this screen.', 'Open', () => { qview = 'edit'; this.render(el); });
+  $('#qre').onclick = () => ask('Start the quiz over?', 'All quiz scores will be cleared. Teams and questions stay.', 'Start over', () => send('set', { key: 'quiz', value: Object.assign(freshQuiz(), { teams: z.teams }) }));
+}, update(el) { if (qview) return; const k = JSON.stringify([S.settings.quiz, S.settings.quizQs]); if (k === this.key) return; this.key = k; this.render(el); }, enter() { qview = ''; qdraft = null; this.key = ''; }, leave() { clearInterval(qInt); qEnd = 0; qview = ''; qdraft = null; } };
 
 /* Timer */
 let tEnd = 0, tLeft = 60000, tInt;
 P.timer = { title: 'Game timer', render(el) {
   el.innerHTML = `<div class="stack wide" style="text-align:center"><div class="timer" id="tt"></div><div class="row" style="justify-content:center"><button class="big go" id="tgo">Start</button><button class="big ghost" id="trs">Stop</button></div>
-  <div class="row" style="justify-content:center">${[30, 60, 120, 180, 240, 300, 600].map(s => `<button class="ghost" data-s="${s}">${s < 60 ? s + ' sec' : s / 60 + ' min'}</button>`).join('')}</div><p class="dim">Performances are 4 minutes each.</p></div>`;
+  <div class="row" style="justify-content:center">${[30, 60, 120, 180, 240, 300, 600].map(s => `<button class="ghost" data-s="${s}">${s < 60 ? s + ' sec' : s / 60 + ' min'}</button>`).join('')}</div><p class="dim">Performances are up to 5 minutes each.</p></div>`;
   const show = () => { const ms = tEnd ? Math.max(0, tEnd - Date.now()) : tLeft, s = Math.ceil(ms / 1000); $('#tt').textContent = Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); $('#tgo').textContent = tEnd ? 'Pause' : 'Start';
     if (tEnd && s <= 5 && s !== show.p && s > 0) beep(880, .12, .2, 'square'); show.p = s; if (tEnd && !ms) { tEnd = 0; tLeft = store.get('tset', 60) * 1000; [0, .25, .5].forEach(a => beep(440, .22, .3, 'sawtooth', a)); $('#tgo').textContent = 'Start'; } };
   $$('[data-s]').forEach(b => b.onclick = () => { store.set('tset', +b.dataset.s); tEnd = 0; tLeft = b.dataset.s * 1000; show(); });
@@ -817,7 +961,7 @@ function route() {
   clearTimeout(regTimer); regShown = null; if (!$('#pinf')) closeModal();
   current = id; document.title = P[id].title + ' | Chiombon Christmas Party';
   document.body.classList.toggle('kiosk', !!P[id].kiosk); document.body.classList.toggle('welcome-on', id === 'welcome');
-  $('#nav').innerHTML = ['home', 'welcome', 'flow', 'program', 'register', 'raffle', 'scores', 'performance', 'board', 'photos', 'slides', 'timer', 'bingo', 'awards', 'tables', 'guests', 'setup'].map(k => `<a href="#/${k}" class="${k === id ? 'on' : ''}">${{ photos: 'Family Photos', slides: 'Slideshow', timer: 'Timer', guests: 'Guests', board: 'Scoreboard', flow: 'Program', register: 'Register', awards: 'Awards' }[k] || P[k].title}</a>`).join('');
+  $('#nav').innerHTML = ['home', 'welcome', 'flow', 'program', 'videos', 'quiz', 'register', 'raffle', 'scores', 'performance', 'board', 'photos', 'slides', 'timer', 'bingo', 'awards', 'tables', 'guests', 'setup'].map(k => `<a href="#/${k}" class="${k === id ? 'on' : ''}">${{ photos: 'Family Photos', slides: 'Slideshow', timer: 'Timer', guests: 'Guests', board: 'Scoreboard', flow: 'Program', register: 'Register', awards: 'Awards' }[k] || P[k].title}</a>`).join('');
   openMenu(false);
   if (P[id].enter) P[id].enter(); P[id].render($('#page')); showSync(); scrollTo(0, 0);
 }
